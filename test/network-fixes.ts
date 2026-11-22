@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Context } from "grammy";
 import { createNetwork as createOld } from "./network-ref040.js";
+import { UbnStore } from "../src/client.js";
 
 const { createNetwork } = (await import(process.env.UBN_IMPL ?? "../src/network.js")) as typeof import("../src/network.js");
 const { ubn } = (await import(process.env.UBN_GRAMMY ?? "../src/grammy.js")) as typeof import("../src/grammy.js");
@@ -367,6 +368,42 @@ await test("рядок чату на диск — не частіше разу �
   } finally {
     Math.random = realRandom;
   }
+});
+
+await test("SQLite: великий запис шматками — усе на диску, позначене під час паузи не губиться, reset() не воскрешає", async () => {
+  const f = join(dir, `big${++fileN}.json`);
+  const reopen = async () => {
+    const s = new UbnStore(f, 86_400_000);
+    await s.ready();
+    return s;
+  };
+  let s = await reopen();
+  if (!(s as any).db) return; // рантайм без SQLite — перевіряти нічого
+  for (let i = 0; i < 5000; i++) {
+    s.data.extra["k" + i] = i;
+    s.mark("extra", "k" + i);
+  }
+  let p = s.save();
+  await sleep(0); // перший шматок записано, далі пауза
+  s.data.extra["k4999"] = "new"; // ключ, що ще чекає свого шматка, змінено й позначено знову
+  s.mark("extra", "k4999");
+  s.data.extra["late"] = 1;
+  s.mark("extra", "late");
+  await p;
+  await s.close();
+  s = await reopen();
+  eq([Object.keys(s.data.extra).length, s.data.extra["k0"], s.data.extra["k4999"], s.data.extra["late"]], [5001, 0, "new", 1], "на диску");
+
+  for (let i = 0; i < 5000; i++) s.mark("extra", "k" + i, 1000, () => "x");
+  p = s.save();
+  await sleep(0);
+  const r = s.reset(); // посеред запису шматками
+  await p;
+  await r;
+  await s.close();
+  s = await reopen();
+  eq(Object.keys(s.data.extra).length, 0, "після reset()");
+  await s.close();
 });
 
 await test("сусіди: дивна відповідь сервера — порожній список без помилки", async () => {

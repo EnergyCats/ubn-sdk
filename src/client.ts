@@ -251,6 +251,8 @@ export class UbnStore {
     private commit: Stmt | null = null;
     /** змінені ключі за розділами: ключ → функція, що дає значення в момент запису (або null — узяти з data) */
     private dirty: Record<Part, Map<string, Lazy>> = { cache: new Map(), outbox: new Map(), extra: new Map() };
+    /** лічильник reset(): запис, що йде шматками, бачить, що базу вже стерли */
+    private resets = 0;
     private timer: ReturnType<typeof setTimeout> | null = null;
     private dueAt = 0;
     private delay = 0;
@@ -464,7 +466,7 @@ export class UbnStore {
         const d = this.dirty;
         const n = d.cache.size + d.outbox.size + d.extra.size;
         if (this.db) {
-            if ((!n || this.writeDb(d, n)) && this.migrate) await this.migrated();
+            if ((!n || (await this.writeDb(d))) && this.migrate) await this.migrated();
             return;
         }
         if (!n) return;
@@ -493,20 +495,29 @@ export class UbnStore {
             this.requeue(d);
         }
     }
-    /** Змінені ключі одним записом у SQLite. false — не вдалось: ключі лишаються позначеними, спробуємо пізніше. */
-    private writeDb(d: Record<Part, Map<string, Lazy>>, n: number): boolean {
-        const one = n === 1; // один рядок і так атомарний — без BEGIN/COMMIT
-        try {
-            if (!one) this.begin!.run();
-            for (let p = 0; p < PARTS.length; p++) {
-                const part = PARTS[p]!,
-                    m = d[part];
-                if (!m.size) continue;
-                const from = this.data[part] as Record<string, unknown>;
-                for (const [k, lazy] of m) {
+    /**
+     * Змінені ключі в SQLite транзакціями по DB_CHUNK рядків, з паузою між ними: великий запис не зупиняє бота.
+     * Кожен рядок цілий, але весь запис уже не атомарний. false — не вдалось: незаписане знову позначене.
+     */
+    private async writeDb(d: Record<Part, Map<string, Lazy>>): Promise<boolean> {
+        // позначене під час пауз іде в нові мапи й не губиться
+        this.dirty = { cache: new Map(), outbox: new Map(), extra: new Map() };
+        const resets = this.resets;
+        const todo: Array<[Part, string, Lazy]> = [];
+        for (let p = 0; p < PARTS.length; p++) for (const [k, lazy] of d[PARTS[p]!]) todo.push([PARTS[p]!, k, lazy]);
+        for (let i = 0; i < todo.length; i += DB_CHUNK) {
+            if (i) {
+                await new Promise((r) => setTimeout(r, 0));
+                if (resets !== this.resets) return true; // reset() уже все стер — старе не дописуємо
+            }
+            const end = Math.min(i + DB_CHUNK, todo.length);
+            try {
+                this.begin!.run();
+                for (let j = i; j < end; j++) {
+                    const [part, k, lazy] = todo[j]!;
                     let s: string | undefined;
                     try {
-                        const v = lazy ? lazy() : from[k];
+                        const v = lazy ? lazy() : (this.data[part] as Record<string, unknown>)[k];
                         if (v !== undefined) s = JSON.stringify(v);
                     } catch {
                         continue;
@@ -514,21 +525,19 @@ export class UbnStore {
                     if (s === undefined) this.del!.run(part, k);
                     else this.put!.run(part, k, s);
                 }
-            }
-            if (!one) this.commit!.run();
-        } catch {
-            if (!one)
+                this.commit!.run();
+            } catch {
                 try {
                     this.db!.exec("ROLLBACK");
                 } catch {
                     /* транзакція не відкрилась */
                 }
-            this.touch(RETRY_WRITE_MS);
-            return false;
+                const rest: Record<Part, Map<string, Lazy>> = { cache: new Map(), outbox: new Map(), extra: new Map() };
+                for (let j = i; j < todo.length; j++) rest[todo[j]![0]].set(todo[j]![1], todo[j]![2]);
+                this.requeue(rest); // переписане за час паузи requeue не чіпає
+                return false;
+            }
         }
-        d.cache.clear();
-        d.outbox.clear();
-        d.extra.clear();
         return true;
     }
     private requeue(d: Record<Part, Map<string, Lazy>>) {
@@ -552,6 +561,7 @@ export class UbnStore {
     }
     async reset() {
         await this.loaded; // інакше читання, що ще триває, повернуло б старий стан
+        this.resets++;
         for (let p = 0; p < PARTS.length; p++) {
             const o = this.data[PARTS[p]!] as Record<string, unknown>;
             for (const k in o) delete o[k];
@@ -589,6 +599,8 @@ export class UbnStore {
 }
 
 const MAX_CACHE = 2000;
+/** Рядків SQLite на одну транзакцію; між транзакціями — пауза для event loop (~5 мс роботи на шматок). */
+const DB_CHUNK = 2000;
 /** Через скільки повторити запис на диск, який не вдався. */
 const RETRY_WRITE_MS = 30_000;
 // через змінну: SDK не тягне @types/node і не ламає збірку для браузера/edge
