@@ -184,10 +184,19 @@ export function createNetwork(opts: UbnNetworkOptions) {
   const capability = opts.capability;
   const dataFn = opts.data;
   const types = new Set<string>(opts.chatTypes ?? ["group", "supergroup"]);
-  const okSuper = types.has("supergroup"), okGroup = types.has("group"), okPrivate = types.has("private"), okChannel = types.has("channel");
+  const okSuper = types.has("supergroup");
+  const okGroup = types.has("group");
+  const okPrivate = types.has("private");
+  const okChannel = types.has("channel");
   /** Чи оголошуємо чати такого типу (без пошуку в Set на кожен апдейт). */
   function typeOk(t: string) {
-    return t === "supergroup" ? okSuper : t === "group" ? okGroup : t === "private" ? okPrivate : t === "channel" ? okChannel : types.has(t);
+    switch (t) {
+      case "supergroup": return okSuper;
+      case "group": return okGroup;
+      case "private": return okPrivate;
+      case "channel": return okChannel;
+      default: return types.has(t);
+    }
   }
   // NaN, 0 чи від'ємне в налаштуваннях не мають перетворити таймер на нескінченний цикл
   const sec = (v: unknown, d: number, min: number) => (typeof v === "number" && v >= min && v - v === 0 ? v : d);
