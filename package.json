@@ -1,0 +1,42 @@
+{
+  "name": "ubn-sdk",
+  "version": "0.5.0",
+  "description": "SDK для 🇺🇦 UBN — Ukrainian Bot Network: клієнт API і плагін для grammY",
+  "type": "module",
+  "main": "./dist/index.js",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "bun": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "bun": "./src/client.ts",
+      "default": "./dist/client.js"
+    },
+    "./grammy": {
+      "types": "./dist/grammy.d.ts",
+      "bun": "./src/grammy.ts",
+      "default": "./dist/grammy.js"
+    }
+  },
+  "peerDependencies": {
+    "grammy": "^1.20.0"
+  },
+  "peerDependenciesMeta": {
+    "grammy": {
+      "optional": true
+    }
+  },
+  "license": "MIT",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "src",
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  }
+}
