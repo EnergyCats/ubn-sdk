@@ -64,6 +64,7 @@ const MAX_ID_LEN = 64;
 const MAX_USERS = 1 << 20; // стільки айді з диска читаємо щонайбільше
 const FEW_USERS = 8; // до стількох користувачів — простий масив, далі хеш-таблиця
 const MAX_NEIGHBORS = 5000;
+const SAVE_MS = 300_000; // рядок чату на диск — не частіше
 const MAX_TIMER_MS = 2_147_483_647;
 
 /** Ключ чату в Map: число, якщо айді числовий (без String() на кожен апдейт), інакше рядок. */
@@ -89,6 +90,10 @@ interface ChatState {
   lastSentAt: number;
   lastSentActivity: number;
   lastSentTtl: number;
+  /** коли рядок чату востаннє позначено до запису на диск */
+  savedAt: number;
+  /** є зміни, які save() відклав через SAVE_MS */
+  unsaved: boolean;
   /** тихий і вже оголошений як тихий: лежить у черзі idle, flush його щохвилини не чіпає */
   idle: boolean;
   /** бота прибрали з чату */
@@ -290,7 +295,8 @@ export function createNetwork(opts: UbnNetworkOptions) {
     return {
       id: typeof key === "string" ? key : String(key), key, cur: 0, min: curMin, ring: null, day: curDay, eventsToday: 0,
       few: null, many: null, userCount: 0, lastEventAt: 0, lastSentAt: 0, lastSentActivity: -1, lastSentTtl: 0,
-      idle: false, gone: false, api: null, rowKey: null, row: null,
+      // випадкова фаза: інакше чати, що з'явились разом, і далі ходили б на запис в одну хвилину
+      savedAt: Date.now() - Math.random() * SAVE_MS, unsaved: false, idle: false, gone: false, api: null, rowKey: null, row: null,
     };
   }
   // останній чат: апдейти часто йдуть серіями з одного чату — тоді обходимось без пошуку в Map
@@ -344,8 +350,19 @@ export function createNetwork(opts: UbnNetworkOptions) {
     const s = chats.get(key);
     return s === undefined ? undefined : rowOf(s);
   }
-  function save(s: ChatState, delayMs = 1000) {
+  /**
+   * Рядок чату (з усіма користувачами доби) — на диск не частіше SAVE_MS: у великому чаті це сотні КБ,
+   * а відправка йде щохвилини. Після падіння може бракувати змін за останні хвилини. force — одразу.
+   */
+  function save(s: ChatState, delayMs = 1000, force = false) {
     if (!store) return;
+    const now = Date.now();
+    if (!force && now - s.savedAt < SAVE_MS) {
+      s.unsaved = true;
+      return;
+    }
+    s.savedAt = now;
+    s.unsaved = false;
     if (s.row === null) {
       const key = s.key;
       s.rowKey = CHAT_KEY + s.id;
@@ -526,6 +543,7 @@ export function createNetwork(opts: UbnNetworkOptions) {
   }
   /** Тихий чат, оголошений як тихий: до наступного руху чи оновлення запису його не чіпаємо. */
   function settle(s: ChatState) {
+    if (s.unsaved) save(s, 1000, true); // тихий чат flush більше не зберігає — дописуємо відкладене зараз
     live.delete(s);
     s.idle = true;
     s.min = -1;
@@ -787,7 +805,7 @@ export function createNetwork(opts: UbnNetworkOptions) {
     if (flushing !== null) await flushing; // відправка, що вже йде, має дописати свій стан до закриття сховища
     await flush();
     stopped = true;
-    for (const s of live) save(s, 0); // лічильники, що змінились після останньої відправки (тихі вже на диску)
+    for (const s of live) save(s, 0, true); // лічильники, що змінились після останньої відправки (тихі вже на диску)
     await client.close();
   }
 

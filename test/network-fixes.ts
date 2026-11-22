@@ -316,6 +316,59 @@ await test("формат рядка на диску не змінився", asyn
   eq(r.users.slice().sort((a: number, b: number) => a - b), Array.from({ length: 20 }, (_, i) => i + 1), "users");
 });
 
+await test("рядок чату на диск — не частіше разу на 5 хв, при stop() і затиханні — одразу", async () => {
+  const realRandom = Math.random;
+  Math.random = () => 1; // фаза запису: новий чат записується одразу
+  try {
+    const f = newFile();
+    const { net } = make({ persist: f, persistBackend: "json", level: 2 });
+    const onDisk = async () => {
+      await net.client.store!.save();
+      const r = readExtra(f)["grammy:chat:-9"];
+      return r && [r.eventsToday, r.users.length];
+    };
+    for (let u = 1; u <= 5; u++) net.seen(-9, "supergroup", u);
+    await net.flush();
+    eq(await onDisk(), [5, 5], "перший запис");
+    for (let u = 6; u <= 10; u++) net.seen(-9, "supergroup", u);
+    await net.flush();
+    eq(puts().length, 2, "обидва оголошення пішли");
+    eq(await onDisk(), [5, 5], "через хвилину рядок не переписано");
+    skew = 5 * 60_000 + 1000;
+    net.seen(-9, "supergroup", 11);
+    await net.flush();
+    eq(await onDisk(), [11, 11], "через 5 хв");
+    net.seen(-9, "supergroup", 12);
+    await net.stop();
+    eq([readExtra(f)["grammy:chat:-9"].eventsToday, readExtra(f)["grammy:chat:-9"].users.length], [12, 12], "після stop()");
+
+    // затихання: відкладене дописується, коли чат іде в чергу тихих
+    const g = newFile();
+    const b = make({ persist: g, persistBackend: "json" }).net;
+    const ttl = async () => {
+      await b.client.store!.save();
+      return readExtra(g)["grammy:chat:-8"].lastSentTtl;
+    };
+    skew = 0;
+    b.seen(-8, "supergroup", 1);
+    await b.flush(); // записано (0 хв)
+    skew = 60_000;
+    b.seen(-8, "supergroup", 2);
+    await b.flush(); // відкладено (1 хв)
+    skew = 10 * 60_000;
+    await b.flush(); // подія 0-ї хвилини вийшла з вікна — відправка, записано (10 хв)
+    eq(await ttl(), 420, "активний запис");
+    skew = 11 * 60_000;
+    await b.flush(); // подій у вікні немає — тихий запис, відкладено (11 хв)
+    eq(await ttl(), 420, "на диску ще активний запис");
+    skew = 12 * 60_000;
+    await b.flush(); // активність та сама — чат іде в чергу тихих і дописується
+    eq(await ttl(), 93_600, "тихий чат дописано");
+  } finally {
+    Math.random = realRandom;
+  }
+});
+
 await test("сусіди: дивна відповідь сервера — порожній список без помилки", async () => {
   const { net, errors } = make();
   handler = (r) => (r.method === "GET" ? { ok: true } : undefined);
