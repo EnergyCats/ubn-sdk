@@ -1,0 +1,37 @@
+name: Release
+
+# Push a tag to publish one SDK:
+#   ts/v0.5.3  -> npm (needs the NPM_TOKEN secret)
+#   py/v0.5.3  -> PyPI (trusted publishing, set up once on pypi.org)
+#   go/v0.5.3  -> nothing to upload, Go reads the tag straight from GitHub
+
+on:
+  push:
+    tags: ["ts/v*", "py/v*"]
+
+jobs:
+  npm:
+    if: startsWith(github.ref_name, 'ts/v')
+    runs-on: ubuntu-latest
+    permissions: { contents: read, id-token: write }
+    defaults: { run: { working-directory: ts } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, registry-url: "https://registry.npmjs.org" }
+      - run: npm install --no-audit --no-fund
+      - run: npm publish --provenance --access public
+        env: { NODE_AUTH_TOKEN: "${{ secrets.NPM_TOKEN }}" }
+
+  pypi:
+    if: startsWith(github.ref_name, 'py/v')
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions: { id-token: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - run: pip install build && python -m build py
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with: { packages-dir: py/dist }
