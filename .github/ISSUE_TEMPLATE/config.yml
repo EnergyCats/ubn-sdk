@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions / Питання
+    url: https://energycats.app/ubn/
+    about: Docs, FAQ and support / Документація, часті питання й підтримка
+  - name: Telegram
+    url: https://t.me/UaBotNetwork
+    about: UBN channel and chat / Канал і чат UBN
