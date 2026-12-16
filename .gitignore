@@ -1,0 +1,26 @@
+# secrets and local state
+.env
+.env.*
+.ubn-cache*
+
+# TypeScript
+node_modules/
+ts/dist/
+*.tgz
+
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+py/build/
+py/dist/
+.venv/
+
+# Go
+go/*.test
+go/coverage.out
+
+# editors
+.DS_Store
+.idea/
+.vscode/
