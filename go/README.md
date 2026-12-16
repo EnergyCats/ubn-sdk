@@ -130,4 +130,4 @@ The receiving agent can limit or block senders in the @UBNApiBot cabinet. Then `
 
 ## License
 
-MIT
+[UBN SDK License 1.0](LICENSE) (`LicenseRef-UBN-SDK-1.0`). Not an open source license: see [LICENSE](LICENSE).

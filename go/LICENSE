@@ -1,0 +1,146 @@
+UBN SDK License
+Version 1.0, December 17, 2026
+
+Copyright (c) 2026 EnergyCats
+
+This is EnergyCats' own license for the UBN SDK. It is based on the MIT
+License with added conditions, so it is neither the MIT License nor an open
+source license. SPDX identifier: LicenseRef-UBN-SDK-1.0
+
+DEFINITIONS
+
+"You" means the natural person or legal entity exercising rights under this
+License.
+
+"Software" means the UBN SDK source code, object code and accompanying
+documentation made available by EnergyCats under this License. Third-party
+materials included in or distributed with the Software are not covered by
+this License unless expressly stated otherwise. Such materials remain
+subject to their respective licenses.
+
+"Russian Federation" means the state commonly known by that name.
+
+"Russian Territory" means the territory of the Russian Federation. It does
+not include the territories of Ukraine temporarily occupied by it.
+
+"Russian State" means the Russian Federation acting in its capacity as a
+sovereign state, including its federal, regional and local government
+bodies, agencies and instrumentalities.
+
+"Control" means the direct or indirect power, alone or jointly with others,
+to direct or cause the direction of the management or policies of an
+entity, whether through ownership, voting rights, contractual arrangements
+or otherwise.
+
+"Owned" means that one or more persons or entities, alone or together,
+directly or indirectly hold, in aggregate, 50 percent or more of the equity
+interests or voting rights of an entity.
+
+"Restricted Party" means:
+ (a) a natural person who is habitually resident or tax resident in the
+     Russian Territory;
+ (b) a legal entity incorporated or otherwise established under the laws of
+     the Russian Federation, or with its principal place of business in the
+     Russian Territory;
+ (c) any legal entity that is directly or indirectly Owned or Controlled by
+     one or more persons or entities described in (a), (b) or (d),
+     including through any chain of one or more intermediary legal
+     entities, where each entity in the chain is Owned or Controlled by the
+     preceding person or entity;
+ (d) any state body, agency or instrumentality of the Russian State, and
+     any legal entity Owned or Controlled by the Russian State.
+
+PERMISSION
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the conditions below.
+
+The license granted under this License is non-exclusive, royalty-free and
+applies worldwide, subject to the restrictions in this License. It remains
+in effect for the duration of the applicable exclusive intellectual property
+rights in the Software, unless suspended or terminated earlier under this
+License.
+
+This License does not grant any rights to use the names, logos or
+trademarks of EnergyCats or UBN. Reproducing the copyright notice and
+repository link required by condition 1 does not grant any trademark rights
+or imply endorsement.
+
+CONDITIONS
+
+1. The above copyright notice, a link to the original repository
+   (https://github.com/EnergyCats/ubn-sdk) and a copy of this License shall
+   be included in all copies or substantial portions of the Software.
+
+2. No license or other permission is granted to any Restricted Party. A
+   Restricted Party may not use, copy, modify or distribute the Software,
+   and the Software may not be incorporated into or used in any product or
+   service operated by or on behalf of a Restricted Party. You may not
+   knowingly authorize or facilitate any such use.
+
+3. You may not knowingly provide the Software, or any product or service
+   that includes it, to any person or entity that You know to be a
+   Restricted Party.
+
+   Making the Software publicly available through the original repository
+   or another public source, without targeting or knowingly facilitating
+   access by a Restricted Party, does not by itself constitute knowingly
+   providing the Software to a Restricted Party. This does not grant any
+   rights to a Restricted Party or permit any use prohibited by condition 2.
+
+SUSPENSION AND TERMINATION
+
+4. If You become a Restricted Party, Your rights under this License are
+   suspended automatically for as long as You remain a Restricted Party.
+   Your rights resume automatically on the date You cease to be a
+   Restricted Party. This does not retroactively authorize any use during
+   the suspension and does not reinstate rights separately terminated under
+   condition 5 or 6.
+
+5. If You breach condition 1, Your rights under this License terminate
+   automatically. They are reinstated automatically if all copies and
+   distributions under Your control comply with condition 1 within 30 days
+   after You receive written notice of the breach from EnergyCats.
+
+6. If You breach condition 2 or 3, Your rights under this License terminate
+   automatically. They may be reinstated only by written confirmation from
+   EnergyCats, at its sole discretion, after the breach has been fully
+   cured. A breach is fully cured only when You have ceased the prohibited
+   activity, withdrawn or disabled any access You control, and taken all
+   reasonable steps within Your control to prevent further access to or use
+   of the Software by the Restricted Party.
+
+7. Suspension or termination applies only to You. It does not affect the
+   rights of anyone who received the Software, directly or indirectly, from
+   You or through a person authorized to distribute or sublicense the
+   Software under this License, in compliance with this License before the
+   suspension or termination.
+
+NOTICES, LAW AND JURISDICTION
+
+8. EnergyCats may give written notice by email to the most recent email
+   address You have provided to EnergyCats or used to communicate with
+   EnergyCats in connection with the Software. Notice is considered received
+   on the day it is sent, provided that EnergyCats does not receive an
+   automated delivery failure notification. If EnergyCats has no such
+   address, it may give notice by opening an issue in the public repository
+   where You published Your copy of the Software. Such an issue only asks
+   You to contact EnergyCats and does not describe the claim. Notices to
+   EnergyCats must be sent to info@energycats.app.
+
+9. This License is governed by the laws of Ukraine. Disputes arising from or
+   in connection with this License shall be subject to the exclusive
+   jurisdiction of the competent courts of Ukraine, to the extent permitted
+   by applicable law.
+
+TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, THE SOFTWARE IS PROVIDED
+"AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT
+LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
