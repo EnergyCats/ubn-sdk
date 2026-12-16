@@ -144,4 +144,4 @@ A suspended child agent gets `UbnError` with `code == "agent_suspended"` on any 
 
 ## License
 
-MIT
+[UBN SDK License 1.0](LICENSE) (`LicenseRef-UBN-SDK-1.0`). Not an open source license: see [LICENSE](LICENSE).
