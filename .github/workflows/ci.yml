@@ -10,8 +10,8 @@ jobs:
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: ts } }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with: { node-version: 22 }
       - run: npm install --no-audit --no-fund
       - run: npm run build
@@ -20,10 +20,10 @@ jobs:
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: py } }
     strategy:
-      matrix: { python: ["3.9", "3.13"] }
+      matrix: { python: ["3.11", "3.13"] }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with: { python-version: "${{ matrix.python }}" }
       - run: python -m py_compile ubn/*.py
       - run: pip install build && python -m build
@@ -32,8 +32,8 @@ jobs:
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: go } }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with: { go-version: "1.21" }
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: { go-version: "1.21", cache: false }
       - run: go vet ./...
       - run: go test -short ./...
