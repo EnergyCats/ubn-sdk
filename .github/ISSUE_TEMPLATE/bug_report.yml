@@ -1,0 +1,29 @@
+name: Bug report / Помилка
+description: Something in the SDK works wrong / Щось у SDK працює не так
+labels: [bug]
+body:
+  - type: dropdown
+    id: sdk
+    attributes:
+      label: SDK
+      options: [TypeScript, Python, Go]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: SDK version / Версія SDK
+      placeholder: "0.5.3"
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened / Що сталося
+      description: What you expected and what you got / Що очікували і що отримали
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: How to reproduce / Як відтворити
+      description: Minimal code. Remove your API key first. / Мінімальний код. Ключ приберіть.
+      render: text
