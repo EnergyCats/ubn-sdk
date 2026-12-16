@@ -1,0 +1,69 @@
+{
+  "name": "ubn-sdk",
+  "version": "0.5.3",
+  "description": "SDK for UBN (Ukrainian / Universal Bot Network): API client and grammY plugin",
+  "keywords": [
+    "ubn",
+    "telegram",
+    "telegram-bot",
+    "grammy",
+    "bot-network",
+    "sdk"
+  ],
+  "homepage": "https://energycats.app/ubn/",
+  "bugs": {
+    "url": "https://github.com/EnergyCats/ubn-sdk/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/EnergyCats/ubn-sdk.git",
+    "directory": "ts"
+  },
+  "license": "MIT",
+  "author": "EnergyCats",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "bun": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "bun": "./src/client.ts",
+      "default": "./dist/client.js"
+    },
+    "./grammy": {
+      "types": "./dist/grammy.d.ts",
+      "bun": "./src/grammy.ts",
+      "default": "./dist/grammy.js"
+    }
+  },
+  "files": [
+    "src",
+    "dist",
+    "README.md",
+    "README.uk.md"
+  ],
+  "scripts": {
+    "build": "tsc -p .",
+    "prepublishOnly": "npm run build"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "peerDependencies": {
+    "grammy": "^1.20.0"
+  },
+  "peerDependenciesMeta": {
+    "grammy": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "grammy": "^1.20.0",
+    "typescript": "^5.9.0"
+  }
+}

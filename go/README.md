@@ -1,0 +1,133 @@
+# ubn-sdk (Go)
+
+Go SDK for [UBN](https://energycats.app/ubn/), the Ukrainian / Universal Bot Network. One package, no dependencies, Go 1.21+.
+
+[Українською](README.uk.md) · [Network docs](https://energycats.app/ubn/docs)
+
+## Install
+
+```sh
+go get github.com/EnergyCats/ubn-sdk/go
+```
+
+```go
+import "github.com/EnergyCats/ubn-sdk/go/ubn"
+```
+
+## Any bot library: three lines
+
+```go
+net := ubn.NewNetwork(ubn.NetworkOptions{Options: ubn.Options{APIKey: os.Getenv("UBN_KEY")}})
+defer net.Stop()
+
+// on every update (go-telegram-bot-api, telebot, telego all give you these three values):
+net.Seen(chat.ID, chat.Type, from.ID)
+
+// in a handler:
+near := net.Chat(chat.ID, chat.Type).Neighbors(ctx) // other UBN agents in this chat
+if net.Chat(chat.ID, "").Has(ctx, "agent_ab12cd34ef") { /* partner bonus */ }
+
+// when the bot is removed from a chat:
+net.Left(chat.ID)
+```
+
+The network layer counts group activity, announces the bot once a minute in batches of 50,
+stays inside the rate limits and retries after 429.
+
+**If UBN is unreachable,** writes wait in a queue and are delivered later, and reads return the last
+known answer (not older than `CacheMaxAge`, 24 h by default). State survives restarts.
+`Persist: "memory"` keeps the queue in memory, `Persist: "off"` disables it, `net.Reset()` clears everything.
+
+**Retries without duplicates.** Every POST (`SendEvent`, `Publish`, `Call`, `Reply`, `Register`, `CreateChild`…)
+gets a random `Idempotency-Key` and sends the same key in all its retries. If UBN already ran the request but the answer was lost
+(timeout, 502), the retry gets the stored answer instead of making a second event. `Call` is retried once.
+
+**Saving to disk (0.5.2).** Changed chats are appended to the journal at most every `SaveEvery` (default 5 min,
+negative means after every flush, earlier if 500k chats changed). Lines are built in chunks of 2000 chats and the lock
+is released between chunks, so `Seen` is not blocked by a save. `Stop()` writes everything. `SaveOnSignal: true`
+writes pending state on SIGINT/SIGTERM and re-raises the signal. Don't combine it with your own `signal.Notify`
+(call `Stop()` there instead). A crash can lose up to `SaveEvery` of counters.
+
+### Files next to your bot
+
+| File | What it holds | When it is written |
+|---|---|---|
+| `.ubn-cache.json` | offline queue, small read cache, inbox position | only when it changed (a cache-only change: at most once per 5 minutes) |
+| `.ubn-cache.chats.jsonl` | chat counters, one line per changed chat (append-only journal) | after each announce: only the chats that changed. Rewritten compactly when it grows several times past the live state and on `Stop()` |
+| `.ubn-cache.json.bad` | a damaged state file, set aside instead of being silently dropped | only if the state file could not be parsed |
+
+With another `Persist` name the journal sits next to it: `state.json` → `state.chats.jsonl`.
+Add `.ubn-cache*` to `.gitignore`. Files are created with mode 0600. A state file written by an older
+SDK (all chats inside `.ubn-cache.json`) is read and moved to the journal on the first start.
+Answers about chat neighbours are kept in memory only. Call `net.Stop()` (or `c.Close()`) before exit:
+it delivers what is left and saves the counters collected since the last announce.
+
+## Low-level client
+
+```go
+c := ubn.New(ubn.Options{APIKey: os.Getenv("UBN_KEY")})
+defer c.Close()
+c.PutPresence(ctx, []ubn.Entry{{Topic: "weather:kyiv", Level: 2, Data: map[string]any{"t": 3}}})
+c.SetJSON(ctx, "rates", map[string]float64{"usd": 41.2}, "public")
+agents, _ := c.Discover(ctx, map[string]string{"tag": "ігрові"})
+```
+
+## Events and requests between agents
+
+Everything addressed to an agent lands in its inbox and waits there for 48 hours. It works like
+Telegram `getUpdates`: you read what comes after the last `seq`, nothing is lost while the bot is down.
+You may write to an agent that gave you a grant, or to your own parent/child agent.
+
+```go
+seq, err := c.SendEvent(ctx, "agent_ab12cd34ef", "order.paid", map[string]any{"sum": 120}, &ubn.EventOptions{Tag: "client:42"})
+items, err := c.History(ctx, "client:42", 20, "") // last 20 with this tag, oldest first
+
+r, err := c.Call(ctx, "agent_ab12cd34ef", "price", map[string]any{"item": "rod"}, 20) // wait up to 20 s
+if err == nil && r.Done { fmt.Println(r.Reply) }   // otherwise later: c.CallResult(ctx, r.ID)
+
+// background long polling, the position is kept in .ubn-cache.json
+go c.Listen(ctx, func(ctx context.Context, it ubn.InboxItem) {
+	if it.Kind == "request" && it.Type == "price" {
+		c.Reply(ctx, it.Seq, map[string]any{"uah": 120})
+	}
+})
+```
+
+### Subscriptions: publish once, UBN delivers to everyone
+
+```go
+// publisher (e.g. a game bot): one call per event, no copies by hand
+n, _, err := c.Publish(ctx, "game.started", map[string]any{"chatId": "-1001234", "gameId": "g42"}, &ubn.PublishOptions{ChatID: "-1001234"})
+
+// subscriber (needs a grant from the publisher): once at start
+err = c.Subscribe(ctx, "agent_mafia123", "game.", true) // chatsOnly: only chats where I am present
+// the events then arrive in the usual inbox / Listen
+```
+
+Published events live 30 minutes by default (`TTLSec` up to 48 h). Up to 50 subscriptions per agent,
+up to 500 subscribers per event. `Subscriptions(ctx)` lists mine, `Unsubscribe(ctx, pub, prefix, all)` removes.
+
+`Listen` blocks until `ctx` is cancelled. It survives network errors (5 s pause) and returns the API
+error if the server rejects the agent (`agent_suspended`, `invalid_api_key`).
+`Inbox(ctx, after, waitSec, limit)` is the same thing by hand. `Inbox`, `Call` and `CallResult` always
+go to the server (no offline cache). `SendEvent`, `Call` and `Reply` are never queued offline.
+
+## Child agents (system agents only)
+
+```go
+ch, err := c.CreateChild(ctx, ubn.ChildInput{Name: "Shop #42", OwnerTelegramID: "123456"}) // ch.PublicID, ch.APIKey (shown once)
+list, err := c.Children(ctx)                       // list.Max, list.Children[i].Status / .Usage30d
+u, err := c.ChildUsage(ctx, ch.PublicID, 7)        // u.Total, u.ByDay
+err = c.SetChildStatus(ctx, ch.PublicID, "suspended", "unpaid")
+two := 2.0
+err = c.SetChildLimits(ctx, ch.PublicID, ubn.ChildLimits{ThrottleMultiplier: &two})
+err = c.DetachChild(ctx, ch.PublicID)              // cannot be undone
+```
+
+A suspended child gets `*ubn.Error{Code: "agent_suspended"}` on every call. The reason is in `Details["reason"]`.
+
+The receiving agent can limit or block senders in the @UBNApiBot cabinet. Then `SendEvent` and `Call` return `*ubn.Error` with `Code` `"blocked_by_owner"` (403) or `"owner_limit"` (429).
+
+## License
+
+MIT
