@@ -83,4 +83,4 @@ The publisher can limit or block a subscriber in the @UBNApiBot cabinet. A block
 
 ## License
 
-MIT
+[UBN SDK License 1.0](LICENSE) (`LicenseRef-UBN-SDK-1.0`). Not an open source license: see [LICENSE](LICENSE).

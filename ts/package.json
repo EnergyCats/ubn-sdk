@@ -19,7 +19,7 @@
     "url": "git+https://github.com/EnergyCats/ubn-sdk.git",
     "directory": "ts"
   },
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "author": "EnergyCats",
   "type": "module",
   "main": "./dist/index.js",
