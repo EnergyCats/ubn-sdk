@@ -57,4 +57,4 @@ bot.command("partners", async (ctx) => {
 
 ## Ліцензія
 
-[MIT](LICENSE). UBN веде [EnergyCats](https://energycats.app/).
+[UBN SDK License 1.0](LICENSE) (`LicenseRef-UBN-SDK-1.0`). Вона заснована на MIT: SDK можна вільно використовувати, змінювати й робити з ним комерційні продукти, якщо зберегти авторство й посилання на цей репозиторій. Це не open source ліцензія: резидентам, компаніям і державним органам росії користуватися SDK заборонено. UBN веде [EnergyCats](https://energycats.app/).

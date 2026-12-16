@@ -57,4 +57,4 @@ Bug reports and pull requests are welcome. Please open an issue first for larger
 
 ## License
 
-[MIT](LICENSE). UBN is run by [EnergyCats](https://energycats.app/).
+[UBN SDK License 1.0](LICENSE) (`LicenseRef-UBN-SDK-1.0`). It is based on MIT: you can use and change the SDK freely and build commercial products with it, as long as you keep the attribution and a link to this repository. It is not an open source license: residents, companies and state bodies of the Russian Federation may not use the SDK. UBN is run by [EnergyCats](https://energycats.app/).
