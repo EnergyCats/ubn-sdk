@@ -38,7 +38,7 @@ MAX_RETRY_AFTER = 60.0         # never sleep longer than this on a 429, whatever
 MAX_TOPIC_KEYS = 256           # keys per publisher of a topic (foreign data)
 _IDLE_CONN = 45.0              # seconds an idle connection waits for the next request
 _MAX_IDLE = 8
-_UA = "ubn-sdk-py/0.6.0"
+_UA = "ubn-sdk-py/0.6.1"
 _PARTS = ("cache", "outbox", "extra")
 ROSTER_GROUP = 2000            # roster entries per group in sync_all_chats; between groups it waits ROSTER_PAUSE
 ROSTER_PAUSE = 1.5
@@ -907,6 +907,9 @@ class UbnClient:
         return await self.request("POST", "/agents/register", {"name": name, **_camel(fields)}, auth=False)
 
     async def update_me(self, **fields: Any) -> dict:
+        """Fields: bio, tags, capabilities, features, public, open_events (sent as openEvents).
+        open_events: up to 20 event types, each exact or a prefix ending with ".", that any agent may subscribe to without a grant.
+        The same list comes back as "openEvents" in agent(), discover() and schemas() dicts."""
         return await self.request("PATCH", "/agents/me", _camel(fields))
 
     async def set_level(self, level: int) -> dict:
