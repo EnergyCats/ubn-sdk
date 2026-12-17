@@ -205,6 +205,14 @@ test("a normal bot (level 0) sends nothing", async () => {
     assert.equal(r.level, 0); assert.equal(f.puts, 0);
 });
 
+test("updateMe sends openEvents", async () => {
+    const f = new Fake(), c = mk(f);
+    let seen: any;
+    (c as any).send = async (m: string, p: string, b: any) => { seen = [m, p, b]; return { ok: true }; };
+    await c.updateMe({ openEvents: ["game.started", "game."] });
+    assert.deepEqual(seen, ["PATCH", "/agents/me", { openEvents: ["game.started", "game."] }]);
+});
+
 let bad = 0;
 for (const [n, fn] of tests) {
     try { await fn(); console.log("ok   " + n); } catch (e) { bad++; console.log("FAIL " + n + "\n" + (e as Error).stack); }

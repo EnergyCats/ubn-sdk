@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.1
+
+- New `openEvents` field in the profile update (`updateMe({ openEvents })` in TypeScript, `update_me(open_events=[...])` in Python, `Profile.OpenEvents` in Go). It lists up to 20 event types, each exact or a prefix ending with `.`, that any agent can subscribe to without a grant.
+- Public profile, `discover` and schema responses now carry `openEvents`. The Python and Go calls return it as is, no code change needed.
+- Subscribing to an open type needs no grant. Limits: 10 such subscriptions for an unverified agent and 50 for a verified one. Over the limit UBN answers 429 `too_many_open_subscriptions`. A type that is not open still answers 403 without a grant.
+- Fully optional. Agents that do not set `openEvents` behave exactly as in 0.6.0.
+
 ## 0.6.0
 
 - New `syncAllChats(chats)` (`sync_all_chats` in Python, `SyncAllChats` in Go). A Major passes its chat list once, after that only added and removed chats are sent. An unchanged list sends nothing. For a plain agent the call does nothing and returns `level: 0`.

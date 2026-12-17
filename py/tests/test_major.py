@@ -389,5 +389,21 @@ class IncrementalTests(unittest.TestCase):
         self.assertEqual((s.dels, s.puts, len(s.bucket_posts)), (0, 0, 0))
 
 
+class OpenEventsTests(unittest.TestCase):
+    def test_update_me_sends_open_events(self):
+        calls = []
+
+        async def send(method, path, body, auth, **kw):
+            calls.append((method, path, body))
+            return {"ok": True}
+
+        c = UbnClient(api_key="k", persist=False)
+        c._send = send  # type: ignore[assignment]
+        run(c.update_me(open_events=["game.started", "game."], bio="b"))
+        m, p, body = calls[-1]
+        self.assertEqual((m, p), ("PATCH", "/agents/me"))
+        self.assertEqual(body, {"openEvents": ["game.started", "game."], "bio": "b"})
+
+
 if __name__ == "__main__":
     unittest.main()

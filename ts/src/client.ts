@@ -1505,6 +1505,8 @@ export class UbnClient {
         capabilities?: string[];
         features?: string[];
         /** true: show the bot by name in public statistics */ public?: boolean;
+        /** Event types (exact, or a prefix ending with ".", up to 20) that any agent may subscribe to without a grant. Also returned by agent(), discover() and schemas(). */
+        openEvents?: string[];
     }) {
         return this.request("PATCH", "/agents/me", body);
     }
