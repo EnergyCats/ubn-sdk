@@ -168,6 +168,15 @@ await ubn.detach_child(child["publicId"])                  # назад не п�
 
 Призупинений дочірній агент на будь-який запит отримує `UbnError` з `code == "agent_suspended"`. Причина лежить у `e.details["reason"]`.
 
+## Читання цілого топіка
+
+`read_topic(topic, shared=False, prefix_fallback=True)` читає всіх видавців топіка: один запит на видавця, скільки б чанків не було в базі (`spam.ids`, `spam.ids.2`, ...). Повертає список ``[{"publisher", "key", "rows", "updated"}]``. Клієнт запам'ятовує ETag і час найновішого чанка, тому незмінена база коштує один `304`, а змінена повертає лише змінені чанки. На старій UBN без читання за префіксом SDK читає чанк за чанком, якщо не вимкнути це через `prefix_fallback=False`.
+
+```python
+for item in await ubn.read_topic("antispam:ids"):
+    merge(item["publisher"], item["rows"])
+```
+
 ## Ліцензія
 
 MIT

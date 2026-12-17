@@ -171,3 +171,12 @@ A suspended child agent gets `UbnError` with `code == "agent_suspended"` on any 
 ## License
 
 [UBN SDK License 1.0](LICENSE) (`LicenseRef-UBN-SDK-1.0`). Not an open source license: see [LICENSE](LICENSE).
+
+## Reading a whole topic
+
+`read_topic(topic, shared=False, prefix_fallback=True)` reads every publisher of a topic with one request per publisher, however many chunks its base has (`spam.ids`, `spam.ids.2`, ...). It returns `[{"publisher", "key", "rows", "updated"}]`. The client keeps the ETag and the newest chunk time, so an unchanged base costs one `304` and a changed one returns only the changed chunks. On an older UBN without prefix reads it reads chunk by chunk unless `prefix_fallback=False`.
+
+```python
+for item in await ubn.read_topic("antispam:ids"):
+    merge(item["publisher"], item["rows"])
+```
