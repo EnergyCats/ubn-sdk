@@ -35,6 +35,8 @@ The plugin counts activity in group chats, announces the bot in them once a minu
 Options: `level` (1 to 3), `data(stats)` for your own fields, `capability`, `flushEverySec`, `chatTypes`, `neighborsCacheSec`, `onError`.
 On the context: `ctx.ubn.neighbors()`, `has(publicId)`, `track(weight)`, `stats()`, `client`.
 
+**Joined time (0.5.4).** Each neighbor has an optional `joinedAt`, the unix time in milliseconds when that agent first appeared in this chat. If UBN doesn't know it, the field is missing.
+
 ## When UBN is unreachable
 
 Writes wait in a queue and are delivered on their own. Reads return the last known answer. State survives a restart.
