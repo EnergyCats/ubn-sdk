@@ -31,6 +31,8 @@ if net.Chat(chat.ID, "").Has(ctx, "agent_ab12cd34ef") { /* partner bonus */ }
 net.Left(chat.ID)
 ```
 
+**Joined time (0.5.4).** `Record` has a `JoinedAt` field, the unix time in milliseconds when that agent first appeared in this chat. It is 0 if UBN doesn't know it.
+
 The network layer counts group activity, announces the bot once a minute in batches of 50,
 stays inside the rate limits and retries after 429.
 
