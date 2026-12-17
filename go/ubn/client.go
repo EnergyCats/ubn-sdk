@@ -27,7 +27,7 @@ import (
 const DefaultBaseURL = "https://energycats.app/ubn"
 
 // Version of this SDK.
-const Version = "0.6.0"
+const Version = "0.6.1"
 
 // Error is an API error ({"ok":false,"error":code,...}) or Code "offline" when UBN is unreachable.
 type Error struct {
@@ -758,6 +758,8 @@ type Profile struct {
 	Capabilities []string `json:"capabilities,omitempty"`
 	Features     []string `json:"features,omitempty"`
 	Public       *bool    `json:"public,omitempty"` // true: show the bot by name in public network stats
+	// OpenEvents: up to 20 event types (exact, or a prefix ending with ".") that any agent may subscribe to without a grant.
+	OpenEvents []string `json:"openEvents,omitempty"`
 }
 
 func (c *Client) UpdateMe(ctx context.Context, p Profile) error {
