@@ -93,6 +93,8 @@ export interface PresenceRecord {
     level: number;
     data: Record<string, unknown>;
     capability?: string;
+    /** unix ms of the first time this agent appeared in the chat. Missing if unknown. */
+    joinedAt?: number;
     schemaRef?: { capability: string; version: string; url: string };
 }
 
