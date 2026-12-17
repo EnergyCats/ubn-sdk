@@ -38,7 +38,7 @@ MAX_RETRY_AFTER = 60.0         # never sleep longer than this on a 429, whatever
 MAX_TOPIC_KEYS = 256           # keys per publisher of a topic (foreign data)
 _IDLE_CONN = 45.0              # seconds an idle connection waits for the next request
 _MAX_IDLE = 8
-_UA = "ubn-sdk-py/0.5.3"
+_UA = "ubn-sdk-py/0.5.4"
 _PARTS = ("cache", "outbox", "extra")
 _MISSING: Any = object()
 _dumps = json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).encode  # one encoder for all calls

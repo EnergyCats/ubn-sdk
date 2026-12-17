@@ -1,9 +1,9 @@
 name: Release
 
 # Push a tag to publish one SDK:
-#   ts/v0.5.3  -> npm (needs the NPM_TOKEN secret)
-#   py/v0.5.3  -> PyPI (trusted publishing, set up once on pypi.org)
-#   go/v0.5.3  -> nothing to upload, Go reads the tag straight from GitHub
+#   ts/v0.5.4  -> npm (needs the NPM_TOKEN secret)
+#   py/v0.5.4  -> PyPI (trusted publishing, set up once on pypi.org)
+#   go/v0.5.4  -> nothing to upload, Go reads the tag straight from GitHub
 
 on:
   push:

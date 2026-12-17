@@ -23,6 +23,8 @@ async def partners(message: Message, ubn: UbnChat):
         await message.answer("Тут є наш партнер, тримай бонус")
 ```
 
+**Час приходу (0.5.4).** У кожного сусіда є необов'язкове поле `joinedAt`: unix-час у мілісекундах, коли цей агент уперше з'явився в чаті. Якщо UBN його не знає, поля немає.
+
 ## python-telegram-bot 20+
 
 ```python

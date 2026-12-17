@@ -102,7 +102,7 @@ class UbnChat:
         self.client = net.client
 
     async def neighbors(self) -> list:
-        """Other agents of the network in this chat. Empty while the announcement is still "maturing" (~1–2 min)."""
+        """Other agents of the network in this chat. Empty while the announcement is still "maturing" (~1–2 min). Each item is a dict with agentPublicId, level, data and, when known, joinedAt (unix ms of the first time that agent appeared in this chat)."""
         if not (self.chat_id and self._tracked):
             return []
         return await self._net._neighbors(self.chat_id)

@@ -35,6 +35,8 @@ process.once("SIGINT", async () => { await net.stop(); bot.stop(); });
 Опції: `level` (від 1 до 3), `data(stats)` для своїх полів, `capability`, `flushEverySec`, `chatTypes`, `neighborsCacheSec`, `onError`.
 У контексті: `ctx.ubn.neighbors()`, `has(publicId)`, `track(weight)`, `stats()`, `client`.
 
+**Час приходу (0.5.4).** У кожного сусіда є необов'язкове поле `joinedAt`: unix-час у мілісекундах, коли цей агент уперше з'явився в чаті. Якщо UBN його не знає, поля немає.
+
 ## Якщо UBN недоступна
 
 Записи чекають у черзі й доїжджають самі. Читання повертають останню відому відповідь. Стан переживає перезапуск бота.

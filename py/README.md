@@ -23,6 +23,8 @@ async def partners(message: Message, ubn: UbnChat):
         await message.answer("Our partner is here, enjoy the bonus")
 ```
 
+**Joined time (0.5.4).** Each neighbor has an optional `joinedAt`, the unix time in milliseconds when that agent first appeared in this chat. If UBN doesn't know it, the field is missing.
+
 ## python-telegram-bot 20+
 
 ```python

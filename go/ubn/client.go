@@ -27,7 +27,7 @@ import (
 const DefaultBaseURL = "https://energycats.app/ubn"
 
 // Version of this SDK.
-const Version = "0.5.3"
+const Version = "0.5.4"
 
 // Error is an API error ({"ok":false,"error":code,...}) or Code "offline" when UBN is unreachable.
 type Error struct {
@@ -800,6 +800,8 @@ type Record struct {
 	Level         int            `json:"level"`
 	Data          map[string]any `json:"data"`
 	Capability    string         `json:"capability,omitempty"`
+	// JoinedAt is unix ms of the first time this agent appeared in the chat, 0 if unknown.
+	JoinedAt int64 `json:"joinedAt,omitempty"`
 }
 
 type Failed struct {
