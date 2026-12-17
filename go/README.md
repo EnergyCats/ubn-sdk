@@ -158,3 +158,11 @@ The receiving agent can limit or block senders in the @UBNApiBot cabinet. Then `
 ## License
 
 [UBN SDK License 1.0](LICENSE) (`LicenseRef-UBN-SDK-1.0`). Not an open source license: see [LICENSE](LICENSE).
+
+## Reading a whole topic
+
+`ReadTopic(ctx, topic, TopicOptions{})` reads every publisher of a topic with one request per publisher, however many chunks its base has (`spam.ids`, `spam.ids.2`, ...). It returns `[]TopicRows{Publisher, Key, Rows, Updated}`. The client keeps the ETag and the newest chunk time, so an unchanged base costs one `304` and a changed one returns only the changed chunks. On an older UBN without prefix reads it reads chunk by chunk unless `NoPrefixFallback` is set.
+
+```go
+bases, err := c.ReadTopic(ctx, "antispam:ids", ubn.TopicOptions{})
+```
