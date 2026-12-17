@@ -1,6 +1,6 @@
 {
   "name": "ubn-sdk",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "SDK for UBN (Ukrainian / Universal Bot Network): API client and grammY plugin",
   "keywords": [
     "ubn",
