@@ -38,7 +38,7 @@ MAX_RETRY_AFTER = 60.0         # never sleep longer than this on a 429, whatever
 MAX_TOPIC_KEYS = 256           # keys per publisher of a topic (foreign data)
 _IDLE_CONN = 45.0              # seconds an idle connection waits for the next request
 _MAX_IDLE = 8
-_UA = "ubn-sdk-py/0.6.1"
+_UA = "ubn-sdk-py/0.6.2"
 _PARTS = ("cache", "outbox", "extra")
 ROSTER_GROUP = 2000            # roster entries per group in sync_all_chats; between groups it waits ROSTER_PAUSE
 ROSTER_PAUSE = 1.5
@@ -797,8 +797,9 @@ class UbnClient:
         self._net.close()
 
     async def _send(self, method: str, path: str, body: Any, auth: bool, *, timeout: Optional[float] = None,
-                    net_retries: Optional[int] = None) -> dict:
-        """timeout is a custom timeout (long polling). net_retries is how many times to retry after a network drop or a 5xx."""
+                    net_retries: Optional[int] = None, extra_headers: Optional[dict] = None) -> dict:
+        """timeout is a custom timeout (long polling). net_retries is how many times to retry after a network drop or a 5xx.
+        extra_headers are added to the request (If-None-Match); a 304 answer returns {"notModified": True}."""
         bucket = self._read if method == "GET" else self._write
         net_max = self.max_retries if net_retries is None else net_retries
         headers = {"Accept": "application/json", "User-Agent": _UA}
@@ -813,6 +814,8 @@ class UbnClient:
             if not self.api_key:
                 raise UbnError(0, "missing_api_key", "UbnClient створено без api_key")
             headers["Authorization"] = "Bearer " + self.api_key
+        if extra_headers:
+            headers.update(extra_headers)
         net = self._net
         if net.base != self.base_url:
             net.close()
@@ -846,6 +849,8 @@ class UbnClient:
                     continue
                 why = (f"{type(err).__name__}: {err}" if err is not None else f"HTTP {status}")
                 raise UbnError(status, "offline", f"UBN недоступний: {why}")
+            if status == 304:
+                return {"notModified": True}
             if 200 <= status < 300 and js.get("ok") is not False:
                 js.pop("ok", None)
                 return js
@@ -1466,6 +1471,123 @@ class UbnClient:
                 pass
         return out
 
+    async def read_topic(self, topic: str, *, shared: bool = False, prefix_fallback: bool = True) -> list[dict]:
+        """All publishers of a topic with their rows, one request per publisher.
+
+        Publishers are found through presence (data.key or data.keys, as put_rows announces them), then all chunks
+        (base, base.2, base.3...) come in one prefix read. The SDK remembers the ETag and the newest chunk time per
+        publisher: an unchanged base costs one cheap 304, a changed one returns only the changed chunks.
+        With an older UBN (no prefix reads) and prefix_fallback=True (default) chunks are read one by one.
+        Publishers without your grant (for "grants") are skipped.
+        Returns [{"publisher", "key", "rows", "updated"}], one item per publisher and base.
+        """
+        r = await self.get_presence([topic])
+        chats = r.get("chats")
+        recs = chats.get(topic) if isinstance(chats, dict) else None
+        jobs = []
+        for rec in recs if isinstance(recs, list) else ():
+            if not isinstance(rec, dict):
+                continue
+            pub = rec.get("agentPublicId")
+            d = rec.get("data")
+            if not isinstance(d, dict) or not isinstance(pub, str) or not pub:
+                continue
+            keys = d.get("keys") if isinstance(d.get("keys"), list) else [d.get("key")]
+            keys = [k for k in keys[:MAX_TOPIC_KEYS] if isinstance(k, str)]  # foreign data: capped
+            if not keys:
+                continue
+            jobs.append((pub, keys, d.get("updated")))
+        got = await asyncio.gather(*(self._read_chunks(p, k, shared, prefix_fallback) for p, k, _ in jobs), return_exceptions=True)
+        out = []
+        for (pub, keys, announced), g in zip(jobs, got):
+            if isinstance(g, BaseException):
+                if isinstance(g, UbnError):
+                    if not prefix_fallback and g.code == "not_found":
+                        raise g  # old server and no fallback
+                    continue
+                raise g
+            rows, updated = g
+            if isinstance(announced, (int, float)) and not isinstance(announced, bool) and announced > 0:
+                updated = int(announced)
+            out.append({"publisher": pub, "key": keys[0], "rows": rows, "updated": updated})
+        return out
+
+    async def _read_chunks(self, pub: str, keys: list, shared: bool, fallback: bool) -> Tuple[list, int]:
+        base = keys[0]
+        if getattr(self, "_no_prefix", False):
+            if not fallback:
+                raise UbnError(404, "not_found", "UBN has no prefix reads")
+            return await self._chunks_by_keys(pub, keys, shared)
+        cache = self.__dict__.setdefault("_topic_cache", {})
+        ck = ("s" if shared else "p", pub, base)
+        c = cache.get(ck)
+        root = f"/storage/{'shared' if shared else 'public'}/{_q(pub)}?prefix={_q(base)}"
+        fresh: dict = {}
+        all_keys = None
+        etag = ""
+        cursor = ""
+        for page in range(1000):
+            path = root + "&limit=50" + (f"&since={c['since']}" if c and c["since"] else "") + (f"&cursor={_q(cursor)}" if cursor else "")
+            hdr = {"If-None-Match": c["etag"]} if c and not cursor else None
+            try:
+                res = await self._send("GET", path, None, shared, extra_headers=hdr)
+            except UbnError as e:
+                if e.status == 404 and e.code == "not_found":
+                    self._no_prefix = True  # older UBN: the route does not exist
+                    if not fallback:
+                        raise
+                    return await self._chunks_by_keys(pub, keys, shared)
+                raise
+            if res.get("notModified") and c:
+                return _merge_chunks(c["chunks"])
+            if page == 0:
+                etag = str(res.get("etag") or "")
+            if isinstance(res.get("keys"), list):
+                all_keys = res["keys"]
+            for it in res.get("items") or ():
+                rows, upd = [], 0
+                try:
+                    j = json.loads(it["value"])
+                    if isinstance(j, dict):
+                        if isinstance(j.get("items"), list):
+                            rows = j["items"]
+                        upd = int(j.get("updated") or 0)
+                except (ValueError, TypeError, KeyError):
+                    pass  # a broken chunk gives no rows
+                fresh[it["key"]] = {"rows": rows, "at": int(it.get("updatedAt") or 0), "updated": upd}
+            if not res.get("truncated") or not res.get("nextCursor"):
+                break
+            cursor = str(res["nextCursor"])
+        chunks = {}
+        if c and all_keys is not None:  # with since only changed chunks came: the rest stays from the cache
+            for k in all_keys:
+                h = fresh.get(k) or c["chunks"].get(k)
+                if h:
+                    chunks[k] = h
+        else:
+            chunks = fresh
+        top = max((v["at"] for v in chunks.values()), default=0)
+        cache[ck] = {"etag": etag, "since": top - 1 if top > 0 else 0, "chunks": chunks}
+        if len(cache) > 500:
+            cache.pop(next(iter(cache)))
+        return _merge_chunks(chunks)
+
+    async def _chunks_by_keys(self, pub: str, keys: list, shared: bool) -> Tuple[list, int]:
+        raws = await asyncio.gather(*(self.get_shared_key(pub, k) if shared else self.get_public_key(pub, k) for k in keys))
+        rows, updated = [], 0
+        for raw in raws:
+            try:
+                j = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(j, dict):
+                if isinstance(j.get("items"), list):
+                    rows.extend(j["items"])
+                u = j.get("updated")
+                if isinstance(u, (int, float)) and u > updated:
+                    updated = int(u)
+        return rows, updated
+
     # ── events and requests between agents ──────────────
     async def send_event(self, to: str, type: str, payload: Optional[dict] = None, *,
                          tag: Optional[str] = None, ttl_sec: Optional[int] = None) -> dict:
@@ -1710,3 +1832,15 @@ def _camel(d: dict) -> dict:
         parts = k.split("_")
         out[parts[0] + "".join(p.title() for p in parts[1:])] = v
     return out
+
+
+def _merge_chunks(chunks: dict) -> Tuple[list, int]:
+    """Chunk order: base, base.2, base.3... (numeric: base.10 goes after base.9)."""
+    def order(k: str) -> int:
+        tail = k.rsplit(".", 1)[-1]
+        return int(tail) if "." in k and tail.isdigit() else 0
+    rows, updated = [], 0
+    for k in sorted(chunks, key=order):
+        rows.extend(chunks[k]["rows"])
+        updated = max(updated, chunks[k]["updated"])
+    return rows, updated

@@ -113,6 +113,15 @@ const r = await net.syncAllChats([-100123, { chatId: -100456, joinedAt: 17900000
 - SDK тримає список активним: heartbeat раз на 5 хвилин, лише для Major.
 - Старий сервер або звичайний агент: SDK поводиться так само, як 0.5.4.
 
+## Читання цілого топіка
+
+`readTopic(topic, { shared?, prefixFallback? })` читає всіх видавців топіка: один запит на видавця, скільки б чанків не було в базі (`spam.ids`, `spam.ids.2`, ...). Повертає список ``[{ publisher, key, rows, updated }]``. Клієнт запам'ятовує ETag і час найновішого чанка, тому незмінена база коштує один `304`, а змінена повертає лише змінені чанки. На старій UBN без читання за префіксом SDK читає чанк за чанком, якщо не вимкнути це через `prefixFallback: false`.
+
+```ts
+const bases = await ubn.readTopic<SpamRow>("antispam:ids");
+for (const { publisher, rows } of bases) merge(publisher, rows);
+```
+
 ## Ліцензія
 
 MIT

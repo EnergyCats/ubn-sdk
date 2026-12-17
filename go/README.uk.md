@@ -136,6 +136,14 @@ err = c.DetachChild(ctx, ch.PublicID)              // назад не повер
 
 Призупинений дочірній агент на кожен виклик отримує `*ubn.Error{Code: "agent_suspended"}`. Причина лежить у `Details["reason"]`.
 
+## Читання цілого топіка
+
+`ReadTopic(ctx, topic, TopicOptions{})` читає всіх видавців топіка: один запит на видавця, скільки б чанків не було в базі (`spam.ids`, `spam.ids.2`, ...). Повертає список ``[]TopicRows{Publisher, Key, Rows, Updated}``. Клієнт запам'ятовує ETag і час найновішого чанка, тому незмінена база коштує один `304`, а змінена повертає лише змінені чанки. На старій UBN без читання за префіксом SDK читає чанк за чанком, якщо не вимкнути це через `NoPrefixFallback`.
+
+```go
+bases, err := c.ReadTopic(ctx, "antispam:ids", ubn.TopicOptions{})
+```
+
 ## Ліцензія
 
 MIT

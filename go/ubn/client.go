@@ -27,7 +27,7 @@ import (
 const DefaultBaseURL = "https://energycats.app/ubn"
 
 // Version of this SDK.
-const Version = "0.6.1"
+const Version = "0.6.2"
 
 // Error is an API error ({"ok":false,"error":code,...}) or Code "offline" when UBN is unreachable.
 type Error struct {
@@ -131,6 +131,7 @@ func newState() *state {
 // Client is a low-level UBN API client. Safe for concurrent use.
 type Client struct {
 	o       Options
+	topic   topicCache // ReadTopic: remembered ETags and chunks
 	read    *bucket
 	write   *bucket
 	authHdr string
@@ -549,6 +550,11 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, auth 
 	if idem != "" {
 		req.Header["Idempotency-Key"] = []string{idem}
 	}
+	if h, ok := ctx.Value(extraHdrKey{}).(map[string]string); ok {
+		for k, v := range h {
+			req.Header.Set(k, v)
+		}
+	}
 	res, err := c.o.HTTP.Do(req)
 	if err != nil {
 		return nil, 0, 0, err
@@ -619,6 +625,9 @@ func (c *Client) sendOpt(ctx context.Context, method, path string, body []byte, 
 				msg = err.Error()
 			}
 			return nil, &Error{Status: status, Code: "offline", Message: "UBN is unreachable: " + msg}
+		}
+		if status == 304 {
+			return nil, errNotModified
 		}
 		if status < 300 {
 			// success: we look only at ok, the caller handles the rest

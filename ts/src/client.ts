@@ -747,7 +747,10 @@ interface SendOpt {
     retries?: number;
     /** external stop (listen): aborts a request already in flight */
     signal?: AbortSignal;
+    /** extra request headers (e.g. If-None-Match). A 304 answer returns { notModified: true } */
+    headers?: Record<string, string>;
 }
+const MAX_TOPIC_KEYS = 200; // announced keys of one publisher that we are willing to read
 const NO_RETRY: SendOpt = { noRetry: true };
 /** Idempotency key: one per call, the same on every retry, so the server won't run a POST twice. */
 const idemKey = (): string => globalThis.crypto.randomUUID();
@@ -1414,6 +1417,7 @@ export class UbnClient {
                 this.hdr[hi] = headers;
             }
             if (idem !== undefined) headers = { ...headers, "Idempotency-Key": idem };
+            if (opt !== undefined && opt.headers !== undefined) headers = { ...headers, ...opt.headers };
             const ctrl = new AbortController();
             const abort = () => ctrl.abort();
             const t = setTimeout(abort, timeoutMs);
@@ -1427,6 +1431,10 @@ export class UbnClient {
             let status = 0;
             try {
                 res = await fetch(this.baseUrl + path, { method, headers, body: payload, signal: ctrl.signal });
+                if (res.status === 304) {
+                    res.body?.cancel().catch(noop);
+                    return { notModified: true } as T;
+                }
                 // the body is read under the same timeout: a server that sent headers and hung doesn't hold the request forever
                 if (res.status < 500) json = await res.json();
                 else fail = `HTTP ${(status = res.status)}`;
@@ -1806,6 +1814,152 @@ export class UbnClient {
         const got = await Promise.all(jobs);
         for (let i = 0; i < got.length; i++) if (got[i]) out.push(got[i]!);
         return out;
+    }
+
+    /**
+     * All publishers of a topic with their rows, read efficiently: one request per publisher.
+     * Publishers are found through presence (data.key or data.keys, as putRows announces them), then all chunks
+     * (base, base.2, base.3…) come in one prefix read. The SDK remembers the ETag and the newest chunk time per
+     * publisher: an unchanged base costs one cheap 304, a changed one returns only the changed chunks.
+     * An older UBN without prefix reads: with prefixFallback (default true) chunks are read one by one, as getRows does.
+     * Publishers without your grant (for "grants") are skipped. Result: one item per publisher and base.
+     */
+    async readTopic<T = unknown>(
+        topic: string,
+        opts: { shared?: boolean; prefixFallback?: boolean } = {},
+    ): Promise<Array<{ publisher: string; key: string; rows: T[]; updated: number }>> {
+        const shared = opts.shared === true;
+        const fallback = opts.prefixFallback !== false;
+        const r = await this.getPresence([topic]);
+        const recs: unknown = (r as PresenceRead).chats?.[topic];
+        const out: Array<{ publisher: string; key: string; rows: T[]; updated: number }> = [];
+        if (!Array.isArray(recs)) return out;
+        const jobs: Array<Promise<{ publisher: string; key: string; rows: T[]; updated: number } | null>> = [];
+        for (let i = 0; i < recs.length; i++) {
+            const rec = recs[i];
+            const publisher = String(rec?.agentPublicId ?? "");
+            const d = rec?.data;
+            const src: unknown[] = Array.isArray(d?.keys) ? d.keys : [d?.key];
+            // the announcement is written by a foreign agent: the list is capped
+            const keys: string[] = [];
+            for (let j = 0; j < src.length && j < MAX_TOPIC_KEYS; j++) if (typeof src[j] === "string") keys.push(src[j] as string);
+            if (!publisher || !keys.length) continue;
+            const announced = Number(d?.updated);
+            jobs.push(
+                this.readChunks<T>(publisher, keys, shared, fallback).then(
+                    (g) => ({ publisher, key: keys[0]!, rows: g.rows, updated: Number.isFinite(announced) && announced > 0 ? announced : g.updated }),
+                    (e) => {
+                        if (!fallback && e instanceof UbnError && e.code === "not_found") throw e; // old server and no fallback
+                        return null;
+                    },
+                ),
+            );
+        }
+        const got = await Promise.all(jobs);
+        for (let i = 0; i < got.length; i++) if (got[i]) out.push(got[i]!);
+        return out;
+    }
+
+    private topicCache = new Map<
+        string,
+        { etag: string; since: number; chunks: Map<string, { rows: unknown[]; updatedAt: number; updated: number }> }
+    >();
+    private noPrefix = false;
+
+    private async readChunks<T>(publisher: string, keys: string[], shared: boolean, fallback: boolean): Promise<{ rows: T[]; updated: number }> {
+        const base = keys[0]!;
+        if (this.noPrefix) {
+            if (!fallback) throw new UbnError(404, "not_found", "UBN has no prefix reads");
+            return this.chunksByKeys<T>(publisher, keys, shared);
+        }
+        const ck = `${shared ? "s" : "p"}|${publisher}|${base}`;
+        const c = this.topicCache.get(ck);
+        const root = `/storage/${shared ? "shared" : "public"}/${encodeURIComponent(publisher)}?prefix=${encodeURIComponent(base)}`;
+        const fresh = new Map<string, { rows: unknown[]; updatedAt: number; updated: number }>();
+        let allKeys: string[] | null = null;
+        let etag = "";
+        let cursor = "";
+        for (let page = 0; page < 1000; page++) {
+            const path = root + "&limit=50" + (c && c.since ? `&since=${c.since}` : "") + (cursor ? `&cursor=${encodeURIComponent(cursor)}` : "");
+            let res: any;
+            try {
+                res = await this.send<any>("GET", path, undefined, shared, {
+                    headers: c && !cursor ? { "If-None-Match": c.etag } : undefined,
+                });
+            } catch (e) {
+                if (e instanceof UbnError && e.status === 404 && e.code === "not_found") {
+                    this.noPrefix = true; // older UBN: the route does not exist
+                    if (!fallback) throw e;
+                    return this.chunksByKeys<T>(publisher, keys, shared);
+                }
+                throw e;
+            }
+            if (res.notModified && c) return this.mergeChunks<T>(c.chunks);
+            if (page === 0) etag = String(res.etag ?? "");
+            if (Array.isArray(res.keys)) allKeys = res.keys;
+            const items: Array<{ key: string; value: string; updatedAt: number }> = Array.isArray(res.items) ? res.items : [];
+            for (let i = 0; i < items.length; i++) {
+                let rows: unknown[] = [];
+                let updated = 0;
+                try {
+                    const j = JSON.parse(items[i]!.value);
+                    if (Array.isArray(j?.items)) rows = j.items;
+                    updated = Number(j?.updated) || 0;
+                } catch {
+                    /* a broken chunk gives no rows */
+                }
+                fresh.set(items[i]!.key, { rows, updatedAt: Number(items[i]!.updatedAt) || 0, updated });
+            }
+            if (!res.truncated || !res.nextCursor) break;
+            cursor = String(res.nextCursor);
+        }
+        // merge: with since the answer has only changed chunks, unchanged ones stay from the cache
+        const chunks = new Map<string, { rows: unknown[]; updatedAt: number; updated: number }>();
+        if (c && allKeys) {
+            for (let i = 0; i < allKeys.length; i++) {
+                const k = allKeys[i]!;
+                const h = fresh.get(k) ?? c.chunks.get(k);
+                if (h) chunks.set(k, h);
+            }
+        } else for (const [k, v] of fresh) chunks.set(k, v);
+        let max = 0;
+        for (const v of chunks.values()) if (v.updatedAt > max) max = v.updatedAt;
+        this.topicCache.set(ck, { etag, since: max > 0 ? max - 1 : 0, chunks });
+        if (this.topicCache.size > 500) this.topicCache.delete(this.topicCache.keys().next().value!);
+        return this.mergeChunks<T>(chunks);
+    }
+
+    private mergeChunks<T>(chunks: Map<string, { rows: unknown[]; updated: number }>): { rows: T[]; updated: number } {
+        // chunk order: base, base.2, base.3… (numeric, not alphabetical: base.10 goes after base.9)
+        const ord = (k: string) => {
+            const m = /\.(\d+)$/.exec(k);
+            return m ? Number(m[1]) : 0;
+        };
+        const ks = [...chunks.keys()].sort((a, b) => ord(a) - ord(b));
+        const rows: T[] = [];
+        let updated = 0;
+        for (let i = 0; i < ks.length; i++) {
+            const ch = chunks.get(ks[i]!)!;
+            for (let j = 0; j < ch.rows.length; j++) rows.push(ch.rows[j] as T);
+            if (ch.updated > updated) updated = ch.updated;
+        }
+        return { rows, updated };
+    }
+
+    private async chunksByKeys<T>(publisher: string, keys: string[], shared: boolean): Promise<{ rows: T[]; updated: number }> {
+        const raws = await Promise.all(keys.map((k) => (shared ? this.getSharedKey(publisher, k) : this.getPublicKey(publisher, k))));
+        const rows: T[] = [];
+        let updated = 0;
+        for (let i = 0; i < raws.length; i++) {
+            try {
+                const j = JSON.parse(raws[i]!);
+                if (Array.isArray(j?.items)) for (let x = 0; x < j.items.length; x++) rows.push(j.items[x]);
+                if (Number(j?.updated) > updated) updated = Number(j.updated);
+            } catch {
+                /* skip a broken chunk */
+            }
+        }
+        return { rows, updated };
     }
 
     // ── Events and requests between agents ────────────────────────
