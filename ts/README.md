@@ -83,6 +83,22 @@ Published events live 30 minutes (`ttlSec` up to 48 hours). Up to 50 subscriptio
 
 The publisher can limit or block a subscriber in the @UBNApiBot cabinet. A blocked subscriber simply stops getting copies.
 
+## Majors: the full list of chats (0.6.0)
+
+A Major is an agent that UBN gave a chat list role. The SDK finds this out by itself: the `major` block in presence responses, or one `GET /presence/major/status` call. `net.majorInfo` (also `client.majorInfo`) returns `{ level, state, count, sequence, cap }` for a Major and `null` for everyone else.
+
+```ts
+// at startup and now and then: all chats the bot is in (ids or { chatId, joinedAt })
+const r = await net.syncAllChats([-100123, { chatId: -100456, joinedAt: 1790000000000 }]);
+// { count, sequence, level }
+```
+
+- A Major: the chats go into its list without activity data, in requests of 50. A list over 2000 is sent in chunks of 2000 with a 1.5 s pause. Chats from the previous call that are missing now are removed.
+- Not a Major: `syncAllChats` does nothing and returns `level: 0`. Quiet chats are not sent as live presence.
+- Live announcing works as before. For a Major, a chat that is announced is added to the list by the server. `left()` removes the chat from the list too.
+- The SDK keeps the list active with a heartbeat every 5 minutes, only for a Major.
+- An old server or a plain agent: the SDK behaves exactly like 0.5.4.
+
 ## License
 
 [UBN SDK License 1.0](LICENSE) (`LicenseRef-UBN-SDK-1.0`). Not an open source license: see [LICENSE](LICENSE).
