@@ -38,8 +38,34 @@ MAX_RETRY_AFTER = 60.0         # never sleep longer than this on a 429, whatever
 MAX_TOPIC_KEYS = 256           # keys per publisher of a topic (foreign data)
 _IDLE_CONN = 45.0              # seconds an idle connection waits for the next request
 _MAX_IDLE = 8
-_UA = "ubn-sdk-py/0.5.4"
+_UA = "ubn-sdk-py/0.6.0"
 _PARTS = ("cache", "outbox", "extra")
+ROSTER_GROUP = 2000            # roster entries per group in sync_all_chats; between groups it waits ROSTER_PAUSE
+ROSTER_PAUSE = 1.5
+MAJOR_TTL = 3600.0             # how long the cached Major level is trusted
+HEARTBEAT_EVERY = 270.0        # server lease is 15 min, it asks for a heartbeat every 5 min
+_MOD52 = 2 ** 52
+_BUCKETS = 4096
+BUCKET_RECORDS = 4500          # records per POST /presence/major/buckets (the server takes 5000)
+_ROSTER_KEY = "major:roster"
+
+
+def _hash_chat(cid: str) -> Tuple[int, int, int]:
+    """Hashes of a chat in the Major list, exactly as the server computes them (type "chat", empty metadata): (m, d, bucket)."""
+    a = hashlib.sha256(("chat\n" + cid).encode()).digest()
+    b = hashlib.sha256(("chat\n" + cid + "\n{}").encode()).digest()
+    return int.from_bytes(a[:5], "big"), int.from_bytes(b[:5], "big"), int.from_bytes(a[6:10], "big") % _BUCKETS
+
+
+def roster_digests(ids: Iterable[str]) -> Tuple[str, str]:
+    """Digest strings of a set of chat ids, as the server reports them in /presence/major/status."""
+    n = sm = sd = 0
+    for cid in ids:
+        hm, hd, _ = _hash_chat(cid)
+        n += 1
+        sm = (sm + hm) % _MOD52
+        sd = (sd + hd) % _MOD52
+    return f"{n}:{sm:x}", f"{n}:{sd:x}"
 _MISSING: Any = object()
 _dumps = json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).encode  # one encoder for all calls
 
@@ -649,6 +675,17 @@ class UbnClient:
         # responses about chat neighbours: there are many and they go stale fast, so they don't go to disk
         self._mem: Dict[str, dict] = {}
         self._net = _Net(self.base_url)
+        # Major (the unified chat list); None means "not a Major or not known yet"
+        self._major: Optional[dict] = None
+        self._major_at = 0.0           # when the role was last learned (0 = never)
+        self._roster: Dict[str, Optional[int]] = {}   # chat id -> joined_at (ms) as the server should hold it
+        self._roster_on = False        # True once a list has been synced (by this process or an earlier one with the same store)
+        self._live_only: set = set()   # chats that got into the list through live announcements only: sync_all_chats keeps them
+        self._sm = self._sd = 0        # running digest sums of _roster
+        self._roster_dirty = False
+        self._roster_loaded = False
+        self._major_lock: Optional[asyncio.Lock] = None
+        self._hb_at = 0.0
 
     def __repr__(self) -> str:  # the key must not end up in a log together with the object
         return f"<UbnClient {self.base_url}>"
@@ -679,6 +716,10 @@ class UbnClient:
                 await self.drain_queue()
                 if self.store:
                     await self.store.asave()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                await self._auto_heartbeat()
             except Exception:  # noqa: BLE001
                 pass
 
@@ -733,6 +774,9 @@ class UbnClient:
         self._mem.clear()
         if self.store:
             self.store.reset()
+        self._roster_reset([])
+        self._roster_on = False
+        self._roster_dirty = False
 
     async def close(self) -> None:
         """Stop background tasks, try to deliver the queue, save state, close connections."""
@@ -895,6 +939,8 @@ class UbnClient:
             if not down:
                 try:
                     r = await self._send("PUT", "/presence/batch", {"chats": chunk}, True)
+                    self._note_major(r)
+                    self._roster_add(chunk, r)
                     updated += r.get("updated", 0)
                     bad = r.get("failed")
                     if isinstance(bad, list):
@@ -922,7 +968,358 @@ class UbnClient:
             for c in ids:
                 if box.pop("presence:" + c, None) is not None:
                     st.mark("outbox", "presence:" + c)
-        return await self.request("DELETE", "/presence/batch?chatIds=" + _q(",".join(ids)))
+        r = await self.request("DELETE", "/presence/batch?chatIds=" + _q(",".join(ids)))
+        if "queued" not in r:
+            self._note_major(r)
+            if self._roster_on:
+                for c in ids:
+                    self._roster_del(c)
+        return r
+
+    # ── Major: the unified chat list ────────────────────
+    @property
+    def major_info(self) -> Optional[dict]:
+        """Last known Major block {"level", "state", "count", "sequence", "cap"} or None (not a Major / not known yet). Read-only copy."""
+        return dict(self._major) if self._major else None
+
+    def _note_major(self, r: Any) -> None:
+        """Remember the optional "major" block of a PUT/DELETE /presence/batch response."""
+        if not isinstance(r, dict):
+            return
+        m = r.get("major")
+        if isinstance(m, dict) and isinstance(m.get("level"), int) and m["level"] > 0:
+            self._major = {**(self._major or {}), **m}
+        else:
+            self._major = None  # old server or a normal agent: the field is absent
+        self._major_at = time.time()
+
+    def _roster_add(self, chunk: list, r: dict) -> None:
+        # a live record of a Major lands in the list on the server too, so keep the local copy in step (heartbeat digest)
+        if not (self._major and self._roster_on):
+            return
+        bad = {str(f.get("chatId")) for f in (r.get("failed") or []) if isinstance(f, dict)}
+        for c in chunk:
+            cid = c.get("chatId")
+            if cid is not None and c.get("capability") != "channel" and str(cid) not in bad:
+                self._roster_put(str(cid), None, c.get("mode") != "roster")
+
+    async def major_status(self) -> dict:
+        """GET /presence/major/status (never cached). Updates major_info."""
+        r = await self._send("GET", "/presence/major/status", None, True)
+        lvl = r.get("level")
+        if isinstance(lvl, int) and lvl > 0:
+            self._major = {"level": lvl, "state": r.get("state"), "count": r.get("count", 0),
+                           "sequence": r.get("sequence", 0), "cap": (r.get("caps") or {}).get("chats")}
+        else:
+            self._major = None
+        self._major_at = time.time()
+        return r
+
+    async def _ensure_major(self) -> Optional[dict]:
+        if self._major is None and time.time() - self._major_at > MAJOR_TTL:
+            try:
+                await self.major_status()
+            except UbnError as e:
+                if is_offline(e):
+                    return None
+                self._major, self._major_at = None, time.time()  # an old server without the endpoint: a normal agent
+        return self._major
+
+    async def sync_all_chats(self, chats: Iterable[Union[int, str, dict]]) -> dict:
+        """
+        Tell UBN which chats this bot is in: ids or {"chat_id": int, "joined_at": ms | None}. Pass the full current list.
+        The SDK keeps the list it sent before (also across restarts when the client has a store) and sends only the
+        difference: new chats as mode "roster" records through PUT /presence/batch, chats that left as DELETE.
+        Nothing changed: nothing is sent (one status request and one heartbeat). The whole list goes out only when UBN has no list
+        for this bot (first run, expired) or when there is no saved list and UBN's count differs from yours; after that the
+        digests are checked and only the buckets that differ are resent. Chats added by live announcements (put_presence)
+        are not removed by this call; delete_presence removes them.
+        Not a Major: does nothing and returns level 0.
+        Returns {"count", "sequence", "level", "failed", "added", "removed"}.
+        """
+        m = await self._ensure_major()
+        if not m:
+            return {"count": 0, "sequence": 0, "level": 0, "failed": [], "added": 0, "removed": 0}
+        cur: Dict[str, Optional[int]] = {}
+        for c in chats:
+            if isinstance(c, dict):
+                cid, ja = c.get("chat_id", c.get("chatId")), c.get("joined_at", c.get("joinedAt"))
+            else:
+                cid, ja = c, None
+            if cid is None or isinstance(cid, bool):
+                continue
+            try:
+                key = str(int(cid))
+            except (TypeError, ValueError):
+                continue
+            cur[key] = int(ja) if isinstance(ja, (int, float)) and not isinstance(ja, bool) else None
+        async with self._major_lock_get():
+            self._roster_load()
+            st = await self.major_status()  # fresh state, count and sequence of the server's list
+            if not st or not (st.get("level") or 0) > 0:
+                return {"count": 0, "sequence": 0, "level": 0, "failed": [], "added": 0, "removed": 0}
+            has_list = st.get("state") not in ("none", "expired")
+            removes: List[str] = []
+            if has_list and self._roster_on:
+                adds = [c for c in cur if c not in self._roster]
+                removes = [c for c in self._roster if c not in cur and c not in self._live_only]
+            elif has_list and st.get("count") == len(cur):
+                self._roster_reset(cur)  # no saved list, but the counts agree: take it as the baseline, the digest check confirms
+                self._roster_on = True
+                adds = []
+            else:
+                self._roster_reset([])  # UBN has no list, or we don't know what it has and the counts differ: send everything once
+                self._roster_on = True
+                adds = list(cur)
+            self._live_only.difference_update(cur)  # synced explicitly from now on
+            failed: list = []
+            added = 0
+            try:
+                for g in range(0, len(adds), 50):
+                    if g and g % ROSTER_GROUP == 0:
+                        await asyncio.sleep(ROSTER_PAUSE)
+                    entries = []
+                    for cid in adds[g : g + 50]:
+                        e: dict = {"chatId": cid, "level": 1, "data": {}, "mode": "roster"}
+                        if cur[cid] is not None:
+                            e["joinedAt"] = cur[cid]
+                        entries.append(e)
+                    r = await self._send("PUT", "/presence/batch", {"chats": entries}, True)
+                    self._note_major(r)
+                    bad = set()
+                    if isinstance(r.get("failed"), list):
+                        failed += r["failed"]
+                        bad = {str(f.get("chatId")) for f in r["failed"] if isinstance(f, dict)}
+                    for e in entries:
+                        if e["chatId"] not in bad:
+                            self._roster_put(e["chatId"], cur[e["chatId"]])
+                            added += 1
+                for g in range(0, len(removes), 50):
+                    if g and g % ROSTER_GROUP == 0:
+                        await asyncio.sleep(ROSTER_PAUSE)
+                    part = removes[g : g + 50]
+                    r = await self._send("DELETE", "/presence/batch?chatIds=" + _q(",".join(part)), None, True)
+                    self._note_major(r)
+                    for cid in part:
+                        self._roster_del(cid)
+            finally:
+                self._roster_persist()
+            await self._verify()  # confirm the lease and the digest; repairs only the buckets that differ
+        info = self._major
+        if not info:  # the role went away in the middle
+            return {"count": 0, "sequence": 0, "level": 0, "failed": failed, "added": added, "removed": len(removes)}
+        return {"count": info.get("count", 0), "sequence": info.get("sequence", 0), "level": info.get("level", 0),
+                "failed": failed, "added": added, "removed": len(removes)}
+
+    def _major_lock_get(self) -> "asyncio.Lock":
+        if self._major_lock is None:
+            self._major_lock = asyncio.Lock()
+        return self._major_lock
+
+    # local copy of the list the server holds: the digest is computed from it
+    def _roster_put(self, cid: str, ja: Optional[int] = None, live: bool = False) -> None:
+        if cid in self._roster:
+            return
+        hm, hd, _ = _hash_chat(cid)
+        self._roster[cid] = ja
+        self._sm = (self._sm + hm) % _MOD52
+        self._sd = (self._sd + hd) % _MOD52
+        if live:
+            self._live_only.add(cid)
+        self._roster_dirty = True
+
+    def _roster_del(self, cid: str) -> None:
+        if cid not in self._roster:
+            return
+        hm, hd, _ = _hash_chat(cid)
+        del self._roster[cid]
+        self._sm = (self._sm - hm) % _MOD52
+        self._sd = (self._sd - hd) % _MOD52
+        self._live_only.discard(cid)
+        self._roster_dirty = True
+
+    def _roster_reset(self, ids: Iterable[str]) -> None:
+        self._roster, self._live_only, self._sm, self._sd = {}, set(), 0, 0
+        for cid in ids:
+            self._roster_put(cid)
+
+    def _roster_persist(self) -> None:
+        """Save the local list next to the queue (one key). Without a store it lives in memory only."""
+        st = self.store
+        if st is None or not self._roster_dirty:
+            return
+        self._roster_dirty = False
+        if self._roster_on:
+            st.data["extra"][_ROSTER_KEY] = {"ids": list(self._roster), "live": list(self._live_only)}
+        else:
+            st.data["extra"].pop(_ROSTER_KEY, None)
+        st.mark("extra", _ROSTER_KEY)
+
+    def _roster_load(self) -> None:
+        """Read the list saved by the previous run (once)."""
+        if self._roster_loaded:
+            return
+        self._roster_loaded = True
+        st = self.store
+        if st is None:
+            return
+        st.on_before_close(self._roster_persist)
+        v = st.data["extra"].get(_ROSTER_KEY)
+        if self._roster_on or not isinstance(v, dict) or not isinstance(v.get("ids"), list):
+            return
+        self._roster_reset(x for x in v["ids"] if isinstance(x, str))
+        if isinstance(v.get("live"), list):
+            self._live_only = {x for x in v["live"] if isinstance(x, str) and x in self._roster}
+        self._roster_on = True
+        self._roster_dirty = False
+        if st.rows:
+            del st.data["extra"][_ROSTER_KEY]  # SQLite keeps the row, no need to hold a second copy in memory
+
+    def _digests(self) -> Tuple[str, str]:
+        n = len(self._roster)
+        return f"{n}:{self._sm:x}", f"{n}:{self._sd:x}"
+
+    async def _beat(self) -> Optional[dict]:
+        """One heartbeat with the local digest and the sequence of the last response. Raises UbnError (409 digest_mismatch etc.)."""
+        for attempt in (0, 1):
+            m = self._major
+            if not m:
+                return None
+            md, dd = self._digests()
+            try:
+                r = await self._send("POST", "/presence/major/heartbeat",
+                                     {"sequence": m.get("sequence", 0), "membershipDigest": md, "metadataDigest": dd}, True)
+            except UbnError as e:
+                # only the sequence differs (somebody else changed the list): the error carries the server's numbers
+                s = (e.details or {}).get("server") if e.status == 409 and e.code == "digest_mismatch" else None
+                if attempt == 0 and isinstance(s, dict) and s.get("membershipDigest") == md and s.get("metadataDigest") == dd:
+                    m["sequence"] = int(s.get("sequence") or 0)
+                    continue
+                raise
+            self._hb_at = time.time()
+            m.update({k: r[k] for k in ("state", "count", "sequence") if k in r})
+            return r
+        return None
+
+    async def _verify(self) -> Optional[dict]:
+        """heartbeat; on a mismatch repair, on a missing list send it again"""
+        try:
+            return await self._beat()
+        except UbnError as e:
+            if e.status != 409:
+                raise
+            if e.code == "snapshot_required":
+                await self._roster_put_all()  # the server has no list (lost or expired)
+                return await self._beat()
+            if e.code == "digest_mismatch":
+                return await self._reconcile()
+            raise
+
+    async def _reconcile(self) -> Optional[dict]:
+        """Resend only the buckets that differ; if two repairs do not bring the digests together, send the whole list once more."""
+        for _ in range(2):
+            try:
+                await self._repair_buckets()
+                return await self._beat()
+            except UbnError as e:
+                if e.status == 409 and e.code == "snapshot_required":
+                    break
+                if is_offline(e):
+                    raise
+        await self._roster_put_all()
+        return await self._beat()
+
+    async def _repair_buckets(self) -> None:
+        """GET /presence/major/digest, compare with the local buckets, POST /presence/major/buckets with the buckets that differ."""
+        d = await self._send("GET", "/presence/major/digest", None, True)
+        md, dd = self._digests()
+        if self._major:
+            self._major["sequence"] = int(d.get("sequence") or 0)
+            self._major["count"] = int(d.get("count") or 0)
+        if d.get("membershipDigest") == md and d.get("metadataDigest") == dd:
+            return  # only the sequence was off
+        ids = list(self._roster)
+        bk = [0] * len(ids)
+        n, sm, sd = [0] * _BUCKETS, [0] * _BUCKETS, [0] * _BUCKETS
+        for i, cid in enumerate(ids):
+            hm, hd, b = _hash_chat(cid)
+            bk[i] = b
+            n[b] += 1
+            sm[b] = (sm[b] + hm) % _MOD52
+            sd[b] = (sd[b] + hd) % _MOD52
+            if i & 16383 == 16383:
+                await asyncio.sleep(0)
+        sn, ssm, ssd = d.get("n") or [], d.get("m") or [], d.get("d") or []
+
+        def at(a: list, b: int) -> int:
+            return a[b] if b < len(a) else 0
+        bad: Dict[int, List[str]] = {}
+        for b in range(_BUCKETS):
+            if n[b] != at(sn, b) or sm[b] != at(ssm, b) or sd[b] != at(ssd, b):
+                bad[b] = []
+        if not bad:
+            return
+        for i, cid in enumerate(ids):
+            if bk[i] in bad:
+                bad[bk[i]].append(cid)
+        seq = int(d.get("sequence") or 0)
+        batch: list = []
+        recs = 0
+
+        async def flush() -> None:
+            nonlocal batch, recs, seq
+            if not batch:
+                return
+            r = await self._send("POST", "/presence/major/buckets", {"sequence": seq, "buckets": batch}, True)
+            if isinstance(r, dict) and isinstance(r.get("sequence"), int):
+                seq = r["sequence"]
+            if self._major:
+                self._major["sequence"] = seq
+                if isinstance(r, dict) and isinstance(r.get("count"), int):
+                    self._major["count"] = r["count"]
+            batch, recs = [], 0
+        for b, lst in bad.items():
+            if batch and (len(batch) >= 256 or recs + len(lst) > BUCKET_RECORDS):
+                await flush()
+            batch.append({"b": b, "records": [{"type": "chat", "chatId": cid} for cid in lst]})
+            recs += len(lst)
+        await flush()
+
+    async def _roster_put_all(self) -> None:
+        """PUT the whole local list (roster mode). Last resort: UBN has no list or repairs failed twice."""
+        ids = list(self._roster)
+        for g in range(0, len(ids), 50):
+            if g and g % ROSTER_GROUP == 0:
+                await asyncio.sleep(ROSTER_PAUSE)
+            entries = [{"chatId": cid, "level": 1, "data": {}, "mode": "roster"} for cid in ids[g : g + 50]]
+            r = await self._send("PUT", "/presence/batch", {"chats": entries}, True)
+            self._note_major(r)
+
+    async def heartbeat(self) -> Optional[dict]:
+        """
+        Extend the lease of the Major chat list (needed every 5 minutes, otherwise the state becomes stale).
+        The digest is computed from the local copy of the list. On a mismatch only the buckets that differ are resent.
+        The background loop calls it by itself when the client keeps state (persist is not False); otherwise call it on a timer.
+        Needs sync_all_chats() to have run (in this process or an earlier one with the same store). Returns the server response,
+        or None when there is nothing to do.
+        """
+        m = await self._ensure_major()
+        if not m:
+            return None
+        async with self._major_lock_get():
+            self._roster_load()
+            if not self._major or not self._roster_on:
+                return None
+            return await self._verify()
+
+    async def _auto_heartbeat(self) -> None:
+        if not self._roster_loaded and self._major:
+            self._roster_load()
+        if self._roster_dirty:
+            self._roster_persist()
+        if self._major and self._roster_on and time.time() - self._hb_at >= HEARTBEAT_EVERY:
+            self._hb_at = time.time()  # on an error try again at the next period, not on every 30 s tick
+            await self.heartbeat()
 
     async def stats(self) -> dict:
         """Public network stats (agents and channels that agreed to be shown)."""
