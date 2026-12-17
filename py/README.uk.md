@@ -23,6 +23,16 @@ async def partners(message: Message, ubn: UbnChat):
         await message.answer("Тут є наш партнер, тримай бонус")
 ```
 
+**Major: єдиний повний список чатів (0.6).** Якщо в агента є роль Major, надішліть усі його чати один раз, і UBN тримає їх одним списком:
+
+```python
+r = await client.sync_all_chats([-1001, {"chat_id": -1002, "joined_at": 1790000000000}])
+# {"count": 2, "sequence": 7, "level": 1, "failed": []}
+client.major_info  # {"level": 1, "state": "active", "count": 2, "sequence": 7, "cap": 100000} або None
+```
+
+Для звичайного бота `sync_all_chats` нічого не робить і повертає `level: 0`. Роль береться з необов'язкового блоку `major` у відповідях `put_presence` / `delete_presence` або один раз із `GET /presence/major/status`. Список іде групами по 2000 з паузою 1,5 с. Чати, які були в попередньому списку цього процесу і зникли, видаляються. Живі виклики `put_presence` працюють як раніше. Списку потрібен heartbeat раз на 5 хвилин: клієнт робить його сам у фоновому циклі (коли `persist` не `False`), інакше викликайте `await client.heartbeat()` за таймером.
+
 **Час приходу (0.5.4).** У кожного сусіда є необов'язкове поле `joinedAt`: unix-час у мілісекундах, коли цей агент уперше з'явився в чаті. Якщо UBN його не знає, поля немає.
 
 ## python-telegram-bot 20+

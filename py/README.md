@@ -23,6 +23,16 @@ async def partners(message: Message, ubn: UbnChat):
         await message.answer("Our partner is here, enjoy the bonus")
 ```
 
+**Major: one full chat list (0.6).** If your agent has the Major role, send all its chats once and UBN keeps them as one list:
+
+```python
+r = await client.sync_all_chats([-1001, {"chat_id": -1002, "joined_at": 1790000000000}])
+# {"count": 2, "sequence": 7, "level": 1, "failed": []}
+client.major_info  # {"level": 1, "state": "active", "count": 2, "sequence": 7, "cap": 100000} or None
+```
+
+For a normal bot `sync_all_chats` does nothing and returns `level: 0`. The role is read from the optional `major` block of `put_presence` / `delete_presence` answers, or once from `GET /presence/major/status`. Lists are sent in groups of 2000 with a 1.5 s pause. Chats that were in your previous list from this process and are missing now are deleted. Live `put_presence` calls keep working as before. The list needs a heartbeat every 5 minutes: the client does it itself in its background loop (when `persist` is not `False`); otherwise call `await client.heartbeat()` on a timer.
+
 **Joined time (0.5.4).** Each neighbor has an optional `joinedAt`, the unix time in milliseconds when that agent first appeared in this chat. If UBN doesn't know it, the field is missing.
 
 ## python-telegram-bot 20+

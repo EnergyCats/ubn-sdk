@@ -86,6 +86,27 @@ export interface PresenceEntry {
     capability?: string;
     /** 60…93600, server default is 420 */
     ttlSec?: number;
+    /**
+     * "roster": only record that the bot is in the chat (no activity, no TTL). Only a Major keeps such entries;
+     * for any other agent the server treats it as "live". Default "live". Prefer client.syncAllChats() to sending these by hand.
+     */
+    mode?: "live" | "roster";
+    /** unix ms of when the bot joined the chat. Used only for roster entries of a Major. */
+    joinedAt?: number;
+}
+
+/** State of the chat list of a Major agent, as the server last reported it. */
+export interface MajorInfo {
+    /** Major level, 1…3 */
+    level: number;
+    /** "none" (no list yet), "syncing", "active", "stale" or "expired" */
+    state: string;
+    /** chats in the list */
+    count: number;
+    /** server counter of list changes */
+    sequence: number;
+    /** maximum chats in the list */
+    cap: number;
 }
 
 export interface PresenceRecord {
@@ -734,6 +755,38 @@ const idemKey = (): string => globalThis.crypto.randomUUID();
 const queuedAt = (job: { at: number } | undefined) => (job && job.at) || 0;
 const DEL_PRESENCE = "/presence/batch?chatIds=";
 const MAX_TIMER_MS = 2_147_483_647; // a longer setTimeout fires immediately
+const MAJOR_BATCH = 50; // entries per PUT/DELETE /presence/batch
+const SYNC_CHUNK = 2000; // roster entries sent before a pause
+const SYNC_PAUSE_MS = 1500;
+const MAJOR_HEARTBEAT_MS = 300_000; // 5 min; the server keeps the list "active" for 15 min after a heartbeat
+const MAJOR_PROBE_MS = 3_600_000; // the Major level is asked again after an hour
+const MOD52 = 2 ** 52;
+const BUCKETS = 4096;
+const BUCKET_RECORDS = 4500; // records per POST /presence/major/buckets (the server takes 5000)
+const ROSTER_KEY = "major:roster";
+
+const NODE_CRYPTO = "node:crypto";
+/** SHA-256 is built into Bun, Node and Deno; the specifier is a variable so that the package needs no @types/node. */
+const createHash: (alg: string) => { update(s: string): { digest(): Uint8Array & { readUIntBE(o: number, n: number): number; readUInt32BE(o: number): number } } } =
+    (await import(NODE_CRYPTO).catch(() => ({ createHash: () => { throw new Error("ubn-sdk: node:crypto is not available, a Major needs it to compute chat list digests"); } }))).createHash;
+
+/** Hashes of a chat in the Major list, exactly as the server computes them (major.core.ts hashRecord for type "chat", empty metadata). */
+export function hashChat(id: string): { m: number; d: number; b: number } {
+    const a = createHash("sha256").update("chat\n" + id).digest();
+    const d = createHash("sha256").update("chat\n" + id + "\n{}").digest();
+    return { m: a.readUIntBE(0, 5), d: d.readUIntBE(0, 5), b: a.readUInt32BE(6) % BUCKETS };
+}
+/** Digest strings of a set of chats, as the server reports them in /presence/major/status. */
+export function rosterDigests(ids: Iterable<string>) {
+    let n = 0, sm = 0, sd = 0;
+    for (const id of ids) {
+        const h = hashChat(id);
+        n++;
+        sm = (sm + h.m) % MOD52;
+        sd = (sd + h.d) % MOD52;
+    }
+    return { membershipDigest: `${n}:${sm.toString(16)}`, metadataDigest: `${n}:${sd.toString(16)}` };
+}
 /** Longest pause we accept from the server on a 429, in seconds. */
 const MAX_RETRY_AFTER_SEC = 60;
 
@@ -757,6 +810,21 @@ export class UbnClient {
     private flying = new Map<string, number>();
     /** prebuilt headers: [no key, no key + body, with key, with key + body] */
     private hdr: Array<Record<string, string> | undefined> = [];
+    /** Major info from the last response (null: not a Major or not known yet) */
+    private major: MajorInfo | null = null;
+    private majorProbedAt = 0;
+    private majorProbe: Promise<void> | null = null;
+    private majorTimer: ReturnType<typeof setInterval> | null = null;
+    private majorBeating = false;
+    /** local copy of the chat list the server holds for this Major (the digest is computed from it) */
+    private roster = new Set<string>();
+    /** chats that got into the list through live announcements only: syncAllChats does not remove them */
+    private liveOnly = new Set<string>();
+    private rosterOn = false;
+    private rosterLoaded = false;
+    private sumM = 0;
+    private sumD = 0;
+    private majorChain: Promise<unknown> = Promise.resolve();
 
     constructor(opts: UbnClientOptions = {}) {
         this.baseUrl = (opts.baseUrl ?? "https://energycats.app/ubn").replace(/\/+$/, "");
@@ -784,6 +852,371 @@ export class UbnClient {
             );
             (this.queueTimer as any).unref?.();
         }
+    }
+
+    /**
+     * The chat list state of this agent if it is a Major (level, state, count, sequence, cap), otherwise null.
+     * Filled from putPresence/deletePresence responses and from GET /presence/major/status. Read only.
+     */
+    get majorInfo(): MajorInfo | null {
+        return this.major;
+    }
+
+    /** Remember the `major` block of a presence response. A response without it means: not a Major. */
+    private noteMajor(m: unknown) {
+        if (m !== null && typeof m === "object" && Number((m as any).level) > 0) {
+            const x = m as any;
+            this.major = {
+                level: Number(x.level),
+                state: String(x.state ?? "none"),
+                count: Number(x.count) || 0,
+                sequence: Number(x.sequence) || 0,
+                cap: Number(x.cap) || this.major?.cap || 0,
+            };
+            this.majorProbedAt = Date.now();
+            this.startHeartbeat();
+        } else if (this.major !== null) {
+            this.major = null; // the role was taken away
+            this.stopHeartbeat();
+        }
+    }
+
+    /** GET /presence/major/status: asks the server for the Major level and the list state. A plain agent gets level 0. */
+    async majorStatus(): Promise<MajorInfo | null> {
+        let r: any;
+        try {
+            r = await this.send<any>("GET", "/presence/major/status", undefined, true);
+        } catch (e) {
+            // old server without the route, or no access: behave like 0.5.x
+            if (e instanceof UbnError && (e.status === 403 || e.status === 404)) r = { level: 0 };
+            else throw e;
+        }
+        this.majorProbedAt = Date.now();
+        if (Number(r.level) > 0) {
+            this.noteMajor({
+                level: r.level,
+                state: r.state,
+                count: r.count,
+                sequence: r.sequence,
+                cap: r.caps?.chats,
+            });
+        } else this.noteMajor(null);
+        return this.major;
+    }
+
+    /** Detect the Major level once (and again after an hour). Network errors leave it unknown, the next call retries. */
+    private ensureMajor(): Promise<void> {
+        if (this.major !== null || Date.now() - this.majorProbedAt < MAJOR_PROBE_MS) return Promise.resolve();
+        return (this.majorProbe ??= this.majorStatus()
+            .then(noop, noop)
+            .then(() => {
+                this.majorProbe = null;
+            }));
+    }
+
+    private startHeartbeat() {
+        if (this.majorTimer !== null) return;
+        this.majorTimer = setInterval(() => void this.majorHeartbeat(), MAJOR_HEARTBEAT_MS);
+        (this.majorTimer as any).unref?.();
+    }
+    private stopHeartbeat() {
+        if (this.majorTimer !== null) clearInterval(this.majorTimer);
+        this.majorTimer = null;
+    }
+    /**
+     * Keep the chat list "active" on the server (timer, every 5 min): heartbeat with the sequence of the last response and the
+     * digest the SDK computes itself from its local copy of the list. A mismatch is repaired bucket by bucket (see reconcile).
+     * Does nothing for a non-Major or before the list has been synced by this client.
+     */
+    private async majorHeartbeat() {
+        if (this.major === null || this.majorBeating) return;
+        this.majorBeating = true;
+        try {
+            await this.lockMajor(async () => {
+                await this.rosterLoad();
+                if (this.major === null || !this.rosterOn) return;
+                await this.verify();
+            });
+        } catch {
+            // UBN is unreachable or refused: the next tick tries again
+        } finally {
+            this.majorBeating = false;
+        }
+    }
+
+    /** Serialize everything that reads or changes the local list (sync, heartbeat, repair). */
+    private lockMajor<T>(fn: () => Promise<T>): Promise<T> {
+        const run = this.majorChain.then(fn, fn);
+        this.majorChain = run.then(noop, noop);
+        return run;
+    }
+
+    /** Add a chat to the local copy of the list (and to the running digest sums). live: it came from a live announcement, not from syncAllChats. */
+    private rosterAddId(id: string, live = false) {
+        if (this.roster.has(id)) return;
+        const h = hashChat(id);
+        this.roster.add(id);
+        this.sumM = (this.sumM + h.m) % MOD52;
+        this.sumD = (this.sumD + h.d) % MOD52;
+        if (live) this.liveOnly.add(id);
+    }
+    private rosterDelId(id: string) {
+        if (!this.roster.delete(id)) return;
+        const h = hashChat(id);
+        this.sumM = (this.sumM - h.m + MOD52) % MOD52;
+        this.sumD = (this.sumD - h.d + MOD52) % MOD52;
+        this.liveOnly.delete(id);
+    }
+    private rosterReset(ids: Iterable<string>) {
+        this.roster = new Set();
+        this.liveOnly = new Set();
+        this.sumM = this.sumD = 0;
+        for (const id of ids) this.rosterAddId(id);
+    }
+    /** The digest of the local list, same formula as the server: "<count>:<sum of first 5 bytes of SHA-256 mod 2^52 in hex>". */
+    private localDigests() {
+        const n = this.roster.size;
+        return { membershipDigest: `${n}:${this.sumM.toString(16)}`, metadataDigest: `${n}:${this.sumD.toString(16)}` };
+    }
+    /** Save the local list next to the queue (one key; a SQLite row or a part of the JSON file). Without a store it lives in memory only. */
+    private rosterSave() {
+        const store = this.store;
+        if (!store) return;
+        store.mark("extra", ROSTER_KEY, 5000, () =>
+            this.rosterOn ? { ids: Array.from(this.roster), live: Array.from(this.liveOnly) } : undefined,
+        );
+    }
+    /** Read the list saved by the previous run (once). */
+    private async rosterLoad() {
+        if (this.rosterLoaded) return;
+        this.rosterLoaded = true;
+        const store = this.store;
+        if (!store) return;
+        if (!store.up) await store.ready();
+        const v = store.data.extra[ROSTER_KEY] as { ids?: unknown; live?: unknown } | undefined;
+        if (!v || !Array.isArray(v.ids) || this.rosterOn) return;
+        this.rosterReset(v.ids.filter((x): x is string => typeof x === "string"));
+        if (Array.isArray(v.live)) for (const id of v.live) if (typeof id === "string" && this.roster.has(id)) this.liveOnly.add(id);
+        this.rosterOn = true;
+        if (store.rows) delete store.data.extra[ROSTER_KEY]; // SQLite keeps the row, no need to hold a second copy in memory
+    }
+    /** A live announcement of a Major lands in the list on the server too: keep the local copy in step. */
+    private rosterLive(chunk: PresenceEntry[], failed: Array<{ chatId: string }> | undefined) {
+        if (this.major === null || !this.rosterOn) return;
+        const bad = failed && failed.length ? new Set(failed.map((f) => String(f.chatId))) : null;
+        let ch = false;
+        for (let i = 0; i < chunk.length; i++) {
+            const e = chunk[i]!;
+            if (e.chatId === undefined || e.capability === "channel" || (bad && bad.has(String(e.chatId)))) continue;
+            const id = String(e.chatId);
+            if (this.roster.has(id)) continue;
+            this.rosterAddId(id, e.mode !== "roster");
+            ch = true;
+        }
+        if (ch) this.rosterSave();
+    }
+
+    /** One heartbeat with the local digest and the sequence of the last response. Throws UbnError (409 digest_mismatch etc.). */
+    private async beat() {
+        const m = this.major;
+        if (m === null) return;
+        for (let attempt = 0; ; attempt++) {
+            try {
+                const r = await this.send<any>("POST", "/presence/major/heartbeat", { sequence: this.major?.sequence ?? m.sequence, ...this.localDigests() }, true);
+                if (this.major) {
+                    if (r?.state) this.major.state = String(r.state);
+                    if (Number.isFinite(Number(r?.count))) this.major.count = Number(r.count);
+                    if (Number.isFinite(Number(r?.sequence))) this.major.sequence = Number(r.sequence);
+                }
+                return;
+            } catch (e) {
+                // only the sequence differs (somebody else changed the list): the error carries the server's numbers, take them and ask once more
+                const s = e instanceof UbnError && e.status === 409 && e.code === "digest_mismatch" ? (e.details as any)?.server : undefined;
+                const loc = this.localDigests();
+                if (attempt === 0 && s && s.membershipDigest === loc.membershipDigest && s.metadataDigest === loc.metadataDigest && this.major) {
+                    this.major.sequence = Number(s.sequence) || 0;
+                    continue;
+                }
+                throw e;
+            }
+        }
+    }
+
+    /** heartbeat; on a mismatch repair, on a missing list send it again */
+    private async verify() {
+        try {
+            await this.beat();
+        } catch (e) {
+            if (!(e instanceof UbnError) || e.status !== 409) throw e;
+            if (e.code === "snapshot_required") {
+                await this.rosterPutAll(); // the server has no list (lost or expired): this is the only case of a full upload besides the first sync
+                await this.beat();
+            } else if (e.code === "digest_mismatch") await this.reconcile();
+            else throw e;
+        }
+    }
+
+    /**
+     * Repair the difference between the local list and the server's: compare the 4096 bucket digests and resend only the
+     * buckets that differ. If two such repairs do not bring the digests together, the whole list is sent once more.
+     */
+    private async reconcile() {
+        for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+                await this.repairBuckets();
+                await this.beat();
+                return;
+            } catch (e) {
+                if (e instanceof UbnError && e.status === 409 && e.code === "snapshot_required") break;
+                if (isOffline(e)) throw e;
+            }
+        }
+        await this.rosterPutAll();
+        await this.beat();
+    }
+
+    /** GET /presence/major/digest, compare with the local buckets, POST /presence/major/buckets with the full content of the buckets that differ. */
+    private async repairBuckets() {
+        const d = await this.send<any>("GET", "/presence/major/digest", undefined, true);
+        const loc = this.localDigests();
+        if (this.major) {
+            this.major.sequence = Number(d.sequence) || 0;
+            this.major.count = Number(d.count) || 0;
+        }
+        if (d.membershipDigest === loc.membershipDigest && d.metadataDigest === loc.metadataDigest) return; // only the sequence was off
+        const ids = Array.from(this.roster);
+        const bk = new Uint16Array(ids.length);
+        const n = new Float64Array(BUCKETS), m = new Float64Array(BUCKETS), dd = new Float64Array(BUCKETS);
+        for (let i = 0; i < ids.length; i++) {
+            const h = hashChat(ids[i]!);
+            bk[i] = h.b;
+            n[h.b]!++;
+            m[h.b] = (m[h.b]! + h.m) % MOD52;
+            dd[h.b] = (dd[h.b]! + h.d) % MOD52;
+            if ((i & 16383) === 16383) await sleep(0);
+        }
+        const bad = new Map<number, string[]>();
+        for (let b = 0; b < BUCKETS; b++)
+            if (n[b] !== (d.n?.[b] ?? 0) || m[b] !== (d.m?.[b] ?? 0) || dd[b] !== (d.d?.[b] ?? 0)) bad.set(b, []);
+        if (bad.size === 0) return;
+        for (let i = 0; i < ids.length; i++) bad.get(bk[i]!)?.push(ids[i]!);
+        let seq = Number(d.sequence) || 0;
+        let batch: Array<{ b: number; records: Array<{ type: string; chatId: string }> }> = [];
+        let recs = 0;
+        const flush = async () => {
+            if (!batch.length) return;
+            const r = await this.send<any>("POST", "/presence/major/buckets", { sequence: seq, buckets: batch }, true);
+            if (Number.isFinite(Number(r?.sequence))) seq = Number(r.sequence);
+            if (this.major) {
+                this.major.sequence = seq;
+                if (Number.isFinite(Number(r?.count))) this.major.count = Number(r.count);
+            }
+            batch = [];
+            recs = 0;
+        };
+        for (const [b, list] of bad) {
+            if (batch.length && (batch.length >= 256 || recs + list.length > BUCKET_RECORDS)) await flush();
+            batch.push({ b, records: list.map((chatId) => ({ type: "chat", chatId })) });
+            recs += list.length;
+        }
+        await flush();
+    }
+
+    /** PUT the whole local list (roster mode). Last resort: used when the server has no list or repairs failed twice. */
+    private async rosterPutAll() {
+        const ids = Array.from(this.roster);
+        for (let i = 0; i < ids.length; i += MAJOR_BATCH) {
+            if (i > 0 && i % SYNC_CHUNK === 0) await sleep(SYNC_PAUSE_MS);
+            const chunk = ids.slice(i, i + MAJOR_BATCH).map((chatId): PresenceEntry => ({ chatId, level: 1, data: {}, mode: "roster" }));
+            const r = await this.send<{ failed?: unknown; major?: unknown }>("PUT", "/presence/batch", { chats: chunk }, true);
+            this.noteMajor(r.major);
+        }
+    }
+
+    /**
+     * Tell UBN which chats this bot is in. Meant for a Major (a bot with a chat list on UBN). Pass the full current list: the SDK
+     * keeps the list it sent before (also across restarts when the client has a store) and sends only the difference:
+     * new chats as roster entries (no activity, no TTL), chats that left the list as removals. Nothing changed means nothing is sent
+     * (one status request and one heartbeat). The whole list goes out only when UBN has no list for this bot (first run, expired),
+     * or when this client has no saved list and UBN's count differs from yours; after that the digests are checked
+     * and only the buckets that differ are resent. Chats added by live announcements (putPresence) are never removed by this call
+     * unless you removed them with deletePresence. For an agent that is not a Major this does nothing and returns level 0.
+     */
+    async syncAllChats(chats: Array<number | string | { chatId: number | string; joinedAt?: number }>) {
+        await this.ensureMajor();
+        if (this.major === null || this.major.level <= 0) return { count: 0, sequence: 0, level: 0, added: 0, removed: 0 };
+        const cur = new Map<string, number | undefined>();
+        for (const c of chats) {
+            const raw = typeof c === "object" && c !== null ? c.chatId : c;
+            if (raw === undefined || raw === null || raw === "" || (typeof raw === "number" && !Number.isFinite(raw))) continue;
+            const j = typeof c === "object" && c !== null ? c.joinedAt : undefined;
+            cur.set(String(raw), typeof j === "number" && Number.isFinite(j) && j > 0 ? Math.floor(j) : undefined);
+        }
+        return this.lockMajor(async () => {
+            await this.rosterLoad();
+            const st = await this.majorStatus(); // fresh state, count and sequence of the server's list
+            if (st === null || st.level <= 0) return { count: 0, sequence: 0, level: 0, added: 0, removed: 0 };
+            const hasList = st.state !== "none" && st.state !== "expired";
+            let adds: string[];
+            let removes: string[] = [];
+            if (hasList && this.rosterOn) {
+                adds = [];
+                for (const id of cur.keys()) if (!this.roster.has(id)) adds.push(id);
+                for (const id of this.roster) if (!cur.has(id) && !this.liveOnly.has(id)) removes.push(id);
+            } else if (hasList && st.count === cur.size) {
+                this.rosterReset(cur.keys()); // no saved list, but the counts agree: take it as the baseline, the digest check below confirms
+                this.rosterOn = true;
+                adds = [];
+            } else {
+                this.rosterReset([]); // UBN has no list, or we do not know what it has and the counts differ: send everything once
+                this.rosterOn = true;
+                adds = Array.from(cur.keys());
+            }
+            for (const id of cur.keys()) this.liveOnly.delete(id); // synced explicitly from now on
+            const failed: Array<{ chatId: string; error: string }> = [];
+            let added = 0;
+            try {
+                for (let i = 0; i < adds.length; i += MAJOR_BATCH) {
+                    if (i > 0 && i % SYNC_CHUNK === 0) await sleep(SYNC_PAUSE_MS);
+                    const chunk: PresenceEntry[] = [];
+                    for (let j = i; j < Math.min(i + MAJOR_BATCH, adds.length); j++) {
+                        const id = adds[j]!;
+                        const e: PresenceEntry = { chatId: id, level: 1, data: {}, mode: "roster" };
+                        const ja = cur.get(id);
+                        if (ja !== undefined) e.joinedAt = ja;
+                        chunk.push(e);
+                    }
+                    const r = await this.send<{ updated: number; failed?: Array<{ chatId: string; error: string }>; major?: unknown }>(
+                        "PUT",
+                        "/presence/batch",
+                        { chats: chunk },
+                        true,
+                    );
+                    this.noteMajor(r.major);
+                    const bad = new Set<string>();
+                    if (Array.isArray(r.failed)) for (const f of r.failed) (bad.add(String(f.chatId)), failed.push(f));
+                    for (const e of chunk) if (!bad.has(String(e.chatId))) (this.rosterAddId(String(e.chatId)), added++);
+                }
+                for (let i = 0; i < removes.length; i += MAJOR_BATCH) {
+                    if (i > 0 && i % SYNC_CHUNK === 0) await sleep(SYNC_PAUSE_MS);
+                    const part = removes.slice(i, i + MAJOR_BATCH);
+                    const r = await this.send<{ major?: unknown }>("DELETE", DEL_PRESENCE + encodeURIComponent(part.join(",")), undefined, true);
+                    this.noteMajor(r.major);
+                    for (const id of part) this.rosterDelId(id);
+                }
+            } finally {
+                this.rosterSave();
+            }
+            if (failed.length)
+                throw new UbnError(
+                    422,
+                    failed[0]!.error,
+                    `${failed.length} of ${adds.length} chats were not accepted: ` + JSON.stringify(failed.slice(0, 5)),
+                );
+            await this.verify(); // confirm the lease and the digest; repairs only the buckets that differ
+            const m = this.major as MajorInfo | null;
+            return { count: m?.count ?? cur.size, sequence: m?.sequence ?? 0, level: m?.level ?? 0, added, removed: removes.length };
+        });
     }
 
     /** How many entries are waiting for delivery. */
@@ -847,6 +1280,8 @@ export class UbnClient {
     async reset() {
         this.memCache.clear();
         await this.store?.reset();
+        this.rosterReset([]);
+        this.rosterOn = false;
         this.queued = 0;
     }
 
@@ -854,6 +1289,7 @@ export class UbnClient {
     async close() {
         if (this.queueTimer) clearInterval(this.queueTimer);
         this.queueTimer = null;
+        this.stopHeartbeat();
         const store = this.store;
         if (!store) return;
         await store.save(); // state goes to disk first: the last delivery attempt can run as long as the timeout
@@ -1114,10 +1550,10 @@ export class UbnClient {
             const fly = !down && this.queued > 0;
             if (fly)
                 for (let j = 0; j < chunk.length; j++) this.fly(`presence:${chunk[j]!.chatId ?? chunk[j]!.topic}`, 1);
-            let r: { updated: number; failed?: typeof failed } | null = null;
+            let r: { updated: number; failed?: typeof failed; major?: unknown } | null = null;
             if (!down) {
                 try {
-                    r = await this.send<{ updated: number; failed?: typeof failed }>(
+                    r = await this.send<{ updated: number; failed?: typeof failed; major?: unknown }>(
                         "PUT",
                         "/presence/batch",
                         { chats: chunk },
@@ -1144,6 +1580,8 @@ export class UbnClient {
             if (fly)
                 for (let j = 0; j < chunk.length; j++) this.fly(`presence:${chunk[j]!.chatId ?? chunk[j]!.topic}`, -1);
             updated += r.updated;
+            this.noteMajor(r.major);
+            this.rosterLive(chunk, r.failed);
             if (Array.isArray(r.failed)) for (let j = 0; j < r.failed.length; j++) failed.push(r.failed[j]!);
             if (store) {
                 if (!store.up) await store.ready();
@@ -1158,11 +1596,17 @@ export class UbnClient {
         return { updated, failed, queued };
     }
     /** Remove own entries (the bot left a chat etc.). */
-    deletePresence(chatIds: string[]) {
-        return this.request<{ removed: number }>(
+    async deletePresence(chatIds: string[]) {
+        const r = await this.request<{ removed: number; major?: unknown }>(
             "DELETE",
             "/presence/batch?chatIds=" + encodeURIComponent(chatIds.join(",")),
         );
+        if (!(r as any).queued) this.noteMajor(r.major);
+        if (this.rosterOn && !(r as any).queued) {
+            for (let i = 0; i < chatIds.length; i++) this.rosterDelId(chatIds[i]!);
+            this.rosterSave();
+        }
+        return r;
     }
     /** Public network statistics (agents and channels that agreed to be shown). */
     stats() {

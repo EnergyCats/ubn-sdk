@@ -759,7 +759,8 @@ export function createNetwork(opts: UbnNetworkOptions) {
       s.gone = true;
     }
     // remove the entry right away instead of waiting for it to expire. With a known type, also remove the entry from the previous run
-    const drop = s !== undefined || !!chatType;
+    // a Major also removes the chat from its chat list, even for a chat that this process has not seen
+    const drop = s !== undefined || !!chatType || (client.majorInfo !== null && client.majorInfo.level > 0);
     if (!isRestored) {
       if (drop || !goneEarly.has(key)) goneEarly.set(key, drop); // this chat's entry may be on a disk that is still being read
     } else if (s !== undefined) saveKey(key, id);
@@ -839,6 +840,15 @@ export function createNetwork(opts: UbnNetworkOptions) {
     visit,
     /** Send what has accumulated now. */
     flush,
+    /**
+     * Send the full list of chats the bot is in (a Major only; for other agents it does nothing and returns level 0).
+     * Entries are chat ids or { chatId, joinedAt }. Returns the list size and sequence reported by UBN.
+     */
+    syncAllChats: (chats: Parameters<UbnClient["syncAllChats"]>[0]) => client.syncAllChats(chats),
+    /** Chat list state of a Major (level, state, count, sequence, cap), or null for other agents. */
+    get majorInfo() {
+      return client.majorInfo;
+    },
     /** Stop timers, send and save everything; call before the bot stops. Repeated calls do nothing. */
     stop(): Promise<void> {
       return (stopping ??= stopRun());

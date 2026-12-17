@@ -27,7 +27,7 @@ import (
 const DefaultBaseURL = "https://energycats.app/ubn"
 
 // Version of this SDK.
-const Version = "0.5.4"
+const Version = "0.6.0"
 
 // Error is an API error ({"ok":false,"error":code,...}) or Code "offline" when UBN is unreachable.
 type Error struct {
@@ -150,6 +150,7 @@ type Client struct {
 	lastSave   time.Time
 	draining   bool
 	closed     bool
+	maj        majorState // Major role and chat list, see major.go
 }
 
 var tmpSeq atomic.Uint64
@@ -301,6 +302,7 @@ func (c *Client) loop() {
 			return
 		case <-t.C:
 			c.DrainQueue(c.ctx)
+			c.autoHeartbeat(c.ctx)
 			c.save(false)
 		}
 	}
@@ -401,6 +403,7 @@ func (c *Client) Reset() {
 		c.dirty = true
 	}
 	c.mu.Unlock()
+	c.resetRoster()
 	c.save(true)
 }
 
@@ -793,6 +796,9 @@ type Entry struct {
 	Data       map[string]any `json:"data"`
 	Capability string         `json:"capability,omitempty"`
 	TTLSec     int            `json:"ttlSec,omitempty"`
+	// Mode is "roster" (membership in the Major chat list only) or "live" (default, empty). JoinedAt is unix ms, 0 = not set.
+	Mode     string `json:"mode,omitempty"`
+	JoinedAt int64  `json:"joinedAt,omitempty"`
 }
 
 type Record struct {
@@ -827,7 +833,11 @@ func (c *Client) PutPresence(ctx context.Context, entries []Entry) (PutResult, e
 		buf = append(buf, b...)
 		ends[i] = len(buf)
 	}
-	return c.putPresenceRaw(ctx, buf, ends, func(i int) string { return "presence:" + entries[i].ChatID + entries[i].Topic })
+	res, err := c.putPresenceRaw(ctx, buf, ends, func(i int) string { return "presence:" + entries[i].ChatID + entries[i].Topic })
+	if err == nil && len(res.Failed) == 0 {
+		c.rosterAdd(entries)
+	}
+	return res, err
 }
 
 const (
@@ -879,6 +889,7 @@ func (c *Client) putPresenceRaw(ctx context.Context, buf []byte, ends []int, key
 			Failed  []Failed `json:"failed"`
 		}
 		_ = json.Unmarshal(raw, &r)
+		c.noteMajor(raw)
 		res.Updated += r.Updated
 		res.Failed = append(res.Failed, r.Failed...)
 	}
@@ -895,7 +906,12 @@ func (c *Client) GetPresence(ctx context.Context, chatIDs []string) (map[string]
 }
 
 func (c *Client) DeletePresence(ctx context.Context, chatIDs []string) error {
-	_, err := c.Request(ctx, "DELETE", "/presence/batch?chatIds="+url.QueryEscape(strings.Join(chatIDs, ",")), nil, nil, true)
+	var r json.RawMessage
+	queued, err := c.Request(ctx, "DELETE", "/presence/batch?chatIds="+url.QueryEscape(strings.Join(chatIDs, ",")), nil, &r, true)
+	if err == nil && !queued {
+		c.noteMajor(r)
+		c.rosterDel(chatIDs)
+	}
 	return err
 }
 

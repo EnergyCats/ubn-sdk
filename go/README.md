@@ -31,6 +31,17 @@ if net.Chat(chat.ID, "").Has(ctx, "agent_ab12cd34ef") { /* partner bonus */ }
 net.Left(chat.ID)
 ```
 
+**Major: one full chat list (0.6).** If your agent has the Major role, send all its chats once and UBN keeps them as one list:
+
+```go
+j := int64(1790000000000)
+r, err := c.SyncAllChats(ctx, []ubn.RosterChat{{ChatID: -1001}, {ChatID: -1002, JoinedAt: &j}})
+// r.Count, r.Sequence, r.Level, r.Failed
+info := c.MajorInfo() // *ubn.MajorInfo or nil
+```
+
+For a normal bot `SyncAllChats` does nothing and returns `Level` 0. The role is read from the optional `major` block of `PutPresence` / `DeletePresence` answers, or once from `GET /presence/major/status`. Lists are sent in groups of 2000 with a 1.5 s pause. Chats that were in your previous list from this process and are missing now are deleted. `Entry` also has optional `Mode` and `JoinedAt`. The list needs a heartbeat every 5 minutes: the client does it itself in its background loop (unless `Persist` is `"off"`); otherwise call `c.Heartbeat(ctx)` on a timer.
+
 **Joined time (0.5.4).** `Record` has a `JoinedAt` field, the unix time in milliseconds when that agent first appeared in this chat. It is 0 if UBN doesn't know it.
 
 The network layer counts group activity, announces the bot once a minute in batches of 50,
